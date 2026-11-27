@@ -1,0 +1,22 @@
+name: Mirror upstream releases
+on:
+  schedule: [{ cron: "17 3 * * *" }]   # daily, 03:17 UTC
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Sync tags from upstream
+        run: |
+          git remote add upstream https://github.com/smd81734/PhoenixDVR.git
+          git fetch upstream --tags
+          git push origin --tags
+      - name: Mirror releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORK: ${{ runner.temp }}/mirror
+        run: bash .github/scripts/mirror-releases.sh
