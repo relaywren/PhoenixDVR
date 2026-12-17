@@ -2,7 +2,59 @@
 
 Run commands from the repository root. All project paths below are relative to it.
 
+## Unified installer
+
+The Windows executable opens the complete home page with setup, updater and repair.
+New-device setup defaults to automatic DHCP and the direct browser connection,
+with the embedded bootstrap under `src/learning/`. The existing USB preparation
+view is shared. The Connect page selects the Ethernet port; I'm Ready starts
+services and opens the connection/status page. USB insertion confirmation precedes
+boot settings, full USB verification and the reboot into the setup environment.
+Use Legacy Installer on the preparation page selects the remote-control method.
+Device setup uses the Phoenix brown, ember and gold palette and scalable line art.
+The DVR uses Automatic/DHCP on the isolated cable. The hidden manual-address
+flow remains available through `PhoenixSetup.exe --manual-network` for testing.
+A current-session bootstrap attempt can identify an existing configured peer
+without a fresh DHCP ACK, after selected-interface ARP/MAC verification; this is
+recorded as an existing connection, not a successful DHCP lease.
+The approved direct-Ethernet diagram is embedded losslessly in
+`src/ConnectionDiagram.cs`, like the existing logo, so source-only exports can
+reproduce it without external artwork files. It appears only on the default
+Connect your DVR page.
+The DVR application remains build44; only setup scripts and Windows UI changed.
+Visible UI names are version independent. Package validation still pins the
+reviewed companion payload; accepting independently published future packages
+without rebuilding the EXE requires a separate authenticated package contract.
+
+For the combined installer, put the build44 companion installer at
+`inputs/installer.zip`, then use the dedicated importer rather than regenerating
+the DVR payload:
+
+```powershell
+python tools/import-learning-payload.py --archive inputs/installer.zip --output build/usb-payload
+powershell -NoProfile -File tools/build.ps1 -Output build -Python python
+node tests/learning-browser-checks.cjs
+```
+
+The importer pins payload.json and verifies every payload member. Source exports
+include all learning C# sources and embedded HTML. The discovery network code is
+derived from the hardware-tested stock connection prototype; its runtime is
+limited to the selected PC address and DVR peer. A self-signed server certificate
+is generated for learned names without modifying trust stores.
+
+Legacy runtime development commands below rebuild DVR assets and are not the
+way to reproduce this pinned combined package. No native or DVR component
+is recompiled for the Windows-only consolidation. Run the boot/environment, existing
+installer, browser and source-export checks before packaging. Record this reuse
+and the remaining integrated hardware-validation limit explicitly.
+
 ## Requirements
+
+For the manual-address factory test package, add `-FactoryTest` to `tools/build.ps1`.
+This produces Windows revision `build44-ipfix1` (file version `2026.12.15.4402`)
+and opens the factory installer by default. The stock-browser flow remains
+available with `--learning`. Import the unchanged build44 USB payload with the
+dedicated importer above; do not rebuild DVR components for this Windows fix.
 
 - 64-bit Windows with Windows PowerShell and .NET Framework 4.x build tools.
 - Python 3.12 or later, available as `python`.
@@ -10,6 +62,14 @@ Run commands from the repository root. All project paths below are relative to i
 - Git Bash for shell integration tests. It is discovered through PATH or Git.
 
 ## Runtime inputs
+
+Target firmware policy is required-files, not reference-hash matching. Keep
+missing-file, approved-source, browser/remote-map/font validation and source/copy
+integrity errors. Remove no package checksums, update signatures, SSH identity,
+firmware-slot/GPT or disk protections. The GUI must not expose a SHA override.
+Protocol 2 still sends legacy ignore_sha_mismatches=true for older RAM installers;
+new bootstrap always uses required-files even if a legacy client sends false.
+Older saved connection flags cannot restore reference-hash gates.
 
 Place a compatible installer archive at `inputs/installer.zip`, then import its
 runtime dependencies:
@@ -21,6 +81,22 @@ python tools/import-runtime.py --archive inputs/installer.zip
 The importer verifies the asset hashes in `BASELINE.json` and writes them to
 `inputs/runtime`. The `runtime/` directory contains the editable application and
 provisioning source used when assembling those dependencies.
+
+For native changes, synchronize `runtime/MANIFEST.json` with the verified native
+output hashes. If the imported installer has older binaries, pass the complete
+verified native directory to the payload builder with `--native-dir`. It must
+include all seven binaries, verification.json and native-source-lock.json; each
+hash must match the runtime manifest and both receipts. The builder refuses stale
+native code instead of silently shipping an old tuner manager. Source exports
+importing their matching final installer already contain the matching native bytes.
+
+```powershell
+python tools/build-from-baseline.py --output build/usb-payload --native-dir path/to/verified-native
+```
+
+Continuous timeshift requires the new tuner-manager `/buffer` endpoint, which
+captures on tuner four without turning on the display/audio decoders. Keep native
+and frontend changes together; record rebuilt versus reused components accurately.
 
 ## Build
 
@@ -245,3 +321,57 @@ The base .zip is the complete Windows installer and USB payload. The
 exports; -source.zip is the separate DVR source export. Signed updates use
 phoenix-update-YYYY-MM-DD-buildNN.tar.gz. Publish filename-specific SHA-256
 sidecars for every archive. Release/version metadata must identify the same build.
+
+The DHCP4 setup payload includes count-only dependency verification/copy progress.
+Prepare the USB with this companion package to receive the new on-device scripts;
+previous DHCP1-3 sticks retain their older messages and do not match this payload
+pin. DVR application images remain build44. Detailed dependency selections remain
+in the diagnostic report; normal progress uses file X of Y.
+
+The DHCP6 companion carries the neutral-text runtime revision. Native binaries
+are reused unchanged; native C edits are comments only and checked by comparing
+preprocessed output. The Wi-Fi module/help text is generic. BCM9725 is a display
+family label; the exact board allowlist remains centralized in DeviceReview and
+must not be replaced by a family-prefix check. Fresh USB preparation is required
+for this changed runtime archive. The bundled signed update uses the existing key.
+
+## Required naming gate
+
+Prohibited product/model names defined in the internal build policy must never
+appear in Phoenix-authored code, documentation, UI or generated release content.
+Source export and recursive package inspection enforce this rule; executable wide
+strings and nested authored files are included. Do not put prohibited literals
+into shipped tests or policy text.
+
+Unchanged third-party libraries and OS dependencies are explicitly exempt from
+this naming rule. Preserve their original bytes, including upstream wording and
+API symbols. Keep release-audit exceptions hash-verified and report upstream
+matches separately. The exception does not cover Phoenix-authored wrappers,
+documentation or UI, and does not waive integrity, signature or other release
+checks.
+Release versions and package names use build44 without editorial suffixes.
+
+Build with `tools/build.ps1` for the single combined installer. Its home page
+retains setup, updater and repair. New-device setup defaults to the automatic
+isolated Ethernet method; **Use Legacy Installer** on the preparation page selects
+the preserved remote-control flow. Publish one installer ZIP, with its source
+companions and signed update, rather than separate standard/legacy downloads.
+The DVR payload is unchanged by this Windows UI consolidation.
+
+PNG setup illustrations are reproducible with `tools/render-setup-art.ps1`.
+The tool generates shaded assets and embeds their pixel-only PNG bytes into
+`src/SetupArtData.cs`; source exports therefore need no external image files.
+`tools/audit-png.py` validates chunk CRCs and permits only IHDR, IDAT and IEND
+for these RGB/RGBA assets. Run it on the embedded data and preview screenshots;
+use `--strip` on new PNG files before distributing them. No metadata, timestamps,
+text chunks, EXIF, profiles or provenance payloads are retained. The shared wizard
+footer owns the only Stop button in the automatic installation flow.
+
+Current artwork placement: keep the USB/cable illustrations on Before you start
+and the supplied connection diagram on Connect. The USB preparation and automatic
+Install pages show no illustration. Done shows only the green checkmark.
+
+Connect now asks the user to turn on the DVR before pressing I'm Ready so
+Windows can activate the Ethernet port before configuring the temporary address.
+HDMI is optional when a TV or monitor is nearby. The following page says
+Connecting to your DVR and does not ask for power-on again.

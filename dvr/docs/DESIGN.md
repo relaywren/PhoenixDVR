@@ -1,5 +1,40 @@
 # Runtime design
 
+## Required target firmware files
+
+Installation and display startup require the necessary target files and accept
+firmware version variants without comparing them to the development box's hashes.
+Harvest selects dependencies from approved read-only firmware roots, preserving
+newest ARM browser/resource matching, complete remote maps, font validation and
+mandatory per-device configuration. Missing files remain fatal. Preparation uses
+the same policy and records REQUIRED_FIRMWARE_FILES_V1. Actual-copy checks and
+package/update integrity remain enforced; kernel/memory/slot checks are retained.
+
+## Configurable live timeshift
+
+Settings > Live TV Timeshift Options selects Default (four hours, 24 GiB safety
+cap) or a custom whole-GB rolling buffer, and one of two mutually exclusive modes.
+Buffer only while watching is the default and retains the ten-minute menu timeout.
+Continuous 24/7 capture retains the last channel through standby, menus and saved
+recording playback. Tuning another live channel replaces the old buffer; returning
+to the same channel reuses it. Shutdown still closes capture and the indexer before
+mount cleanup. No standby restoration or unconditional live-channel display is added.
+
+Custom GB means 1,000,000,000 bytes. Draft sizes clamp to floor(90% of free bytes /
+GB), with a second check on save. Runtime caps the requested size against available
+space, preserves a free-space reserve, and frees older TS blocks under size/time
+or disk pressure. Player/index offsets stay fixed. Unsupported hole punching or
+insufficient space stops capture safely instead of exceeding the limit. Index size
+is included in the byte budget. Audio metadata is cached before old TS blocks are
+reclaimed so a retained buffer can resume with the proper track.
+
+The tuner-manager `/buffer/<frequency>/<sid>[/bandwidth]` endpoint reserves tuner
+four exactly as `/live` does but starts with video/audio decoding disabled. This
+allows capture while the recording player owns the screen. `/decode/on` reattaches
+without reopening the capture; the other three tuners remain reserved for Tvheadend.
+The matching native manager and frontend must be assembled together. Published
+hardware acceptance still requires long-running rollover/low-space tests.
+
 ## Display state on startup (build42)
 
 Every frontend startup starts awake, including normal reboot, update, rollback

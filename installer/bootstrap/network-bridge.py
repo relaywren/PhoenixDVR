@@ -43,7 +43,7 @@ class InstallerSession:
             if event.get('event')=='failed':
                 self.process_failed=True
                 event=dict(event,event='need-retry',protocol_version=1,retry_id=secrets.token_hex(8),code='installer-paused',restartable=False,
-                           message=event.get('message','Installer process stopped')+'\n\nThe temporary Alpine connection remains active. Inspect the logs; no installer process will be restarted automatically.')
+                           message=event.get('message','Installer process stopped')+'\n\nThe setup environment connection remains active. Inspect the logs; no installer process will be restarted automatically.')
             if 'kernel_slot' in event and 'root_slot' in event:self.slots={k:event[k] for k in ('kernel_slot','root_slot')}
             if event.get('event') in self.requests:
                 if event.get('event')=='need-retry' and event.get('code') in ('configuration','ready-to-install'):self.configured=False

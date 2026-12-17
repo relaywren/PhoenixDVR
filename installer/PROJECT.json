@@ -1,6 +1,6 @@
 {
   "project": "Phoenix Windows Device Setup",
-  "version": "2026.12.12-build42",
+  "version": "2026.12.13-build44",
   "implementation": "C# WinForms / .NET Framework; Python and shell target bootstrap",
   "usb_protocol_version": 7,
   "firmware_slots": [
@@ -8,8 +8,8 @@
     1
   ],
   "persistent_usb_required": true,
-  "default_target_sha_policy": "strict",
-  "explicit_target_sha_override": true,
+  "default_target_sha_policy": "required-files",
+  "explicit_target_sha_override": false,
   "release_debug_generation": false,
   "runtime_input_archive": "inputs/installer.zip",
   "runtime_asset_directory": "inputs/runtime/usb-payload/phoenix",

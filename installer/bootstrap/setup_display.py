@@ -1,6 +1,7 @@
 """Optional RAM-only HDMI setup status and a physically enabled local PTY."""
 import argparse
 import base64
+import codecs
 import hashlib
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import json
@@ -24,7 +25,8 @@ def report(kind,message):
     temporary=STATUS.with_suffix('.new')
     labels={'progress':'Setting up Phoenix','need-policy':'Checking firmware','need-storage':'Choose storage on the PC',
             'need-config':'Waiting for setup details','need-retry':'Setup paused','config-accepted':'Setup details received',
-            'complete':'Setup complete','failed':'Setup paused','stopped':'Setup stopped by request'}
+            'complete':'Installation is complete!','failed':'Setup paused','stopped':'Setup stopped by request'}
+    if kind=='complete': message='The USB stick must remain in the DVR. Remove it to restore the DVR to its old software.\n\nNow power off the DVR, ensure it is plugged into the TV and aerial, then power it back on to scan for channels.'
     temporary.write_text(json.dumps({'phase':labels[kind],'message':str(message)[:1200]}),encoding='utf-8')
     temporary.replace(STATUS)
 
@@ -33,7 +35,7 @@ def start(package,rows,found,ignore_shas):
     if Path('/run/phoenix-disable-setup-hdmi').exists(): return
     import harvest
     if BASE.exists(): return
-    # Verified target dependencies only; never use files from the chosen HDD.
+    # Required target dependencies with copy integrity; never use files from the chosen HDD.
     selected=[(digest,name) for digest,name in rows if name.startswith('runtime/')]
     size=sum(Path(found[d]).stat().st_size for d,n in selected)
     if size+32*1024**2>shutil.disk_usage('/var/lib/phoenix').free:
@@ -58,7 +60,7 @@ def start(package,rows,found,ignore_shas):
     source=package/'project/source/boot/rootfs/usr/local/sbin/nexus-display-start'
     shutil.copyfile(source,BASE/'display-start')
     Path('/etc/phoenix').mkdir(parents=True,exist_ok=True)
-    Path('/etc/phoenix/firmware-policy').write_text('RELAXED_VENDOR_HASHES_V1\n' if ignore_shas else 'STRICT_VENDOR_HASHES_V1\n')
+    Path('/etc/phoenix/firmware-policy').write_text('REQUIRED_FIRMWARE_FILES_V1\n')
     log=(BASE/'setup-hdmi.log').open('ab')
     try:
         subprocess.Popen([sys.executable,'-I','-u',str(Path(__file__).resolve()),'--worker'],
@@ -66,10 +68,103 @@ def start(package,rows,found,ignore_shas):
     finally: log.close()
 
 
+class TerminalScreen:
+    """Bounded plain-text VT screen for the setup shell, not a full-screen TUI."""
+    columns=100
+    rows=24
+    def __init__(self,reply):
+        self.reply=reply;self.lines=[[] for _ in range(self.rows)];self.history=[]
+        self.row=0;self.column=0;self.saved=(0,0);self.state='text';self.sequence=''
+        self.decoder=codecs.getincrementaldecoder('utf-8')('replace')
+    def newline(self):
+        self.row+=1
+        if self.row>=self.rows:
+            self.history.append(''.join(self.lines.pop(0)).rstrip())
+            self.history=self.history[-200:];self.lines.append([]);self.row=self.rows-1
+    def csi(self,sequence):
+        command=sequence[-1];raw=sequence[:-1]
+        if raw.startswith(('?','>','!')):return
+        if any(c not in '0123456789;' for c in raw):return
+        args=[int(v or 0) for v in raw.split(';')];n=args[0] or 1
+        if command=='n' and args[0]==6:
+            self.reply(('\x1b[%d;%dR'%(self.row+1,min(self.column,self.columns-1)+1)).encode())
+        elif command=='n' and args[0]==5:self.reply(b'\x1b[0n')
+        elif command in ('H','f'):
+            self.row=min(self.rows-1,max(0,(args[0] or 1)-1))
+            self.column=min(self.columns-1,max(0,((args[1] if len(args)>1 else 1) or 1)-1))
+        elif command=='A':self.row=max(0,self.row-n)
+        elif command=='B':self.row=min(self.rows-1,self.row+n)
+        elif command=='C':self.column=min(self.columns-1,self.column+n)
+        elif command=='D':self.column=max(0,self.column-n)
+        elif command=='G':self.column=min(self.columns-1,n-1)
+        elif command=='d':self.row=min(self.rows-1,n-1)
+        elif command=='K':
+            line=self.lines[self.row]
+            if args[0]==0:del line[self.column:]
+            elif args[0]==1:line[:min(len(line),self.column+1)]=[' ']*min(len(line),self.column+1)
+            elif args[0]==2:self.lines[self.row]=[]
+        elif command=='J':
+            if args[0] in (2,3):
+                self.lines=[[] for _ in range(self.rows)]
+                if args[0]==3:self.history=[]
+            elif args[0]==0:
+                del self.lines[self.row][self.column:]
+                for i in range(self.row+1,self.rows):self.lines[i]=[]
+            elif args[0]==1:
+                for i in range(self.row):self.lines[i]=[]
+                line=self.lines[self.row];line[:min(len(line),self.column+1)]=[' ']*min(len(line),self.column+1)
+        elif command=='P':del self.lines[self.row][self.column:self.column+n]
+        elif command=='@':
+            line=self.lines[self.row];line.extend([' ']*max(0,self.column-len(line)))
+            line[self.column:self.column]=[' ']*min(n,self.columns);del line[self.columns:]
+        elif command=='s':self.saved=(self.row,self.column)
+        elif command=='u':self.row,self.column=self.saved
+        # SGR colours and mode changes are intentionally consumed; the Phoenix
+        # view keeps its own colours and does not advertise full xterm support.
+    def feed(self,data):
+        for char in self.decoder.decode(data):
+            if self.state=='osc':
+                if char=='\x07':self.state='text'
+                elif char=='\x1b':self.state='osc-end'
+                continue
+            if self.state=='osc-end':
+                self.state='text' if char=='\\' else 'osc';continue
+            if self.state=='escape':
+                if char=='[':self.state='csi';self.sequence=''
+                elif char==']':self.state='osc'
+                else:
+                    self.state='text'
+                    if char=='7':self.saved=(self.row,self.column)
+                    elif char=='8':self.row,self.column=self.saved
+                continue
+            if self.state=='csi':
+                self.sequence+=char
+                if '@'<=char<='~':
+                    self.csi(self.sequence);self.state='text'
+                elif len(self.sequence)>128:self.state='text'
+                continue
+            if char=='\x1b':self.state='escape'
+            elif char=='\r':self.column=0
+            elif char=='\n':self.newline()
+            elif char=='\b':self.column=max(0,self.column-1)
+            elif char=='\t':self.column=min(self.columns,((self.column//8)+1)*8)
+            elif ord(char)>=32 and char!='\x7f':
+                if self.column>=self.columns:self.column=0;self.newline()
+                line=self.lines[self.row];line.extend([' ']*max(0,self.column+1-len(line)))
+                line[self.column]=char;self.column+=1
+        last=max([self.row]+[i for i,line in enumerate(self.lines) if line])
+        return '\n'.join(self.history+[''.join(line).rstrip() for line in self.lines[:last+1]])[-24000:]
+
+
 class Terminal:
     def __init__(self,enabled):
         self.enabled=enabled;self.active=False;self.confirm_pending=False
         self.fd=None;self.child=None;self.output='';self.lock=threading.Lock();self.input_lock=threading.RLock()
+        self.screen=TerminalScreen(self.reply)
+    def reply(self,data):
+        # Protocol replies go to the PTY, never to the visible command input.
+        with self.input_lock:
+            if self.fd is not None:os.write(self.fd,data)
     def open_view(self):
         with self.input_lock:
             if not self.enabled and not self.confirm_pending:self.confirm_pending=True;return
@@ -86,6 +181,8 @@ class Terminal:
         if self.fd is None:
             import pty
             self.fd,slave=pty.openpty()
+            import fcntl,struct,termios
+            fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',self.screen.rows,self.screen.columns,0,0))
             command=[sys.executable,'-I','-c',"import fcntl,termios,os; fcntl.ioctl(0,termios.TIOCSCTTY,0); os.execv('/bin/sh',['/bin/sh','-i'])"]
             self.child=subprocess.Popen(command,stdin=slave,stdout=slave,stderr=slave,
                 start_new_session=True,env=dict(os.environ,TERM='dumb',HOME='/root',PS1='phoenix-setup# '))
@@ -97,7 +194,7 @@ class Terminal:
             try: data=os.read(self.fd,4096)
             except OSError: return
             if not data:return
-            with self.lock:self.output=(self.output+data.decode('utf-8','replace'))[-24000:]
+            with self.lock:self.output=self.screen.feed(data)
     def close(self):
         if self.child is not None:
             try:os.killpg(self.child.pid,15)
@@ -107,11 +204,11 @@ class Terminal:
         if self.fd is not None:os.close(self.fd)
 
 
-PAGE='''<!doctype html><meta charset="utf-8"><title>Phoenix setup</title>
-<style>body{background:#15202b;color:#eef3fa;font:25px sans-serif;margin:48px}h1{color:#ffb770}pre{white-space:pre-wrap;font:20px monospace;max-height:380px;overflow:auto}button{font:22px sans-serif;padding:10px}#message{min-height:110px}small{color:#bcc9d8}#terminal{position:fixed;right:24px;bottom:24px;z-index:2}#close-terminal{position:fixed;left:24px;bottom:24px;z-index:2}#output{position:fixed;left:32px;right:32px;top:120px;bottom:100px;max-height:none;margin:0;padding:16px;background:#101820;z-index:1}</style>
-<h1>Phoenix setup · temporary Alpine</h1><div id="phase">Starting</div><p id="message">Waiting for setup status…</p>
-<pre id="addresses">Waiting for an IP address</pre><small id="keyboard">Keyboard detection starting</small><br><small>Keep the DVR switched on. Continue setup on the PC. HDMI is optional.</small>
-<p><button id="terminal">Enable local terminal (F2)</button><button id="close-terminal" hidden>Show setup status (F3)</button></p><div id="terminal-confirm" hidden style="position:fixed;left:32px;right:32px;bottom:100px;padding:20px;background:#402b16;z-index:3">The local root shell has full access to this DVR and connected drives. Press F2 again to enable it, or F3 to cancel.</div><pre id="output" hidden></pre>
+PAGE='''<!doctype html><meta charset="utf-8"><title>Phoenix Setup</title>
+<style>body{background:#120d0b;color:#f3e9e2;font:25px sans-serif;margin:48px}h1{color:#f5b731;border-bottom:2px solid #c2410c;padding-bottom:18px}#phase{color:#ea7a17;font-weight:bold}pre{white-space:pre-wrap;font:20px monospace;max-height:380px;overflow:auto}button{font:22px sans-serif;padding:12px 20px;background:#261b17;color:#f3e9e2;border:2px solid #46342c;border-radius:6px}button:focus{outline:3px solid #f5b731}button:hover{background:#c2410c}#message{min-height:110px;white-space:pre-line;line-height:1.5}small{color:#b8a59a}#terminal{position:fixed;right:24px;bottom:24px;z-index:2}#close-terminal{position:fixed;left:24px;bottom:24px;z-index:2}#output{position:fixed;left:32px;right:32px;top:120px;bottom:100px;max-height:none;margin:0;padding:16px;background:#0c0908;z-index:1}</style>
+<h1>Phoenix Setup</h1><div id="phase">Starting</div><p id="message">Waiting for setup status…</p>
+<pre id="addresses">Waiting for an IP address</pre><small id="keyboard">Keyboard detection starting</small>
+<p><button id="terminal">Enable local terminal (F2)</button><button id="close-terminal" hidden>Show setup status (F3)</button></p><div id="terminal-confirm" hidden style="position:fixed;left:32px;right:32px;bottom:100px;padding:20px;background:#2a1a0e;z-index:3">The local root shell has full access to this DVR and connected drives. Press F2 again to enable it, or F3 to cancel.</div><pre id="output" hidden></pre>
 <script>
 var token='TOKEN',active=false,enabled=false,confirmPending=false,queue=[],sending=false;
 function pump(){
@@ -127,6 +224,8 @@ function applyStatus(s){
  document.getElementById('message').textContent=s.message;
  document.getElementById('addresses').textContent=s.addresses;
  document.getElementById('keyboard').textContent=s.keyboard;
+ var complete=s.phase==='Installation is complete!';
+ document.getElementById('addresses').hidden=complete;document.getElementById('keyboard').hidden=complete;document.getElementById('terminal').hidden=complete&&!s.active&&!s.confirm_pending;
  enabled=s.terminal;active=s.active;confirmPending=s.confirm_pending;
  document.getElementById('terminal').textContent=confirmPending?'Confirm root terminal (F2)':enabled?'Open local terminal (F2)':'Enable local terminal (F2)';
  document.getElementById('terminal-confirm').hidden=!confirmPending;

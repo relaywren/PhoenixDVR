@@ -675,7 +675,7 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
         request('GET', '/api/view', null, function (data) {
             if (busy) { return; }
             if (!view || !data || data.revision !== view.revision || data.setup || view.setup || data.page === 'epg-settings' ||
-                data.page === 'updates' ||
+                data.page === 'updates' || data.page.indexOf('timeshift-') === 0 ||
                 !data.booting !== !view.booting) { render(data); }
             else if (data.playback && !data.overlay) { view = data; renderOsd(data); }
             else if (data.playback) { view = data; setText('clock', data.clock); }

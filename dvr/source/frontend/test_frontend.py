@@ -42,7 +42,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(menu.items[-1], ('Settings', 'settings'))
         menu.selection = len(menu.items)-1
         menu.command('OK')
-        self.assertEqual(menu.items, [("Device info", "device-info"), ("EPG settings", "epg-settings"), ("Network configuration", "network"), ("Restart", "restart"), ("Power off", "power-off"), ("Resume last channel on reboot: Off", "resume-channel"), ("Check for Updates", "updates")])
+        self.assertEqual(menu.items, [("Device info", "device-info"), ("EPG settings", "epg-settings"), ("Network configuration", "network"), ("Restart", "restart"), ("Power off", "power-off"), ("Resume last channel on reboot: Off", "resume-channel"), ("Check for Updates", "updates"), ("Live TV Timeshift Options", "timeshift-options")])
         with patch.object(controller, 'device_info', return_value=[('Phoenix version: test', None), ('IP address: 192.0.2.8', None)]):
             menu.command('OK')
         self.assertEqual(menu.page, 'device-info')

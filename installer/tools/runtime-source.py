@@ -2,6 +2,27 @@
 import argparse,gzip,hashlib,io,json,re,tarfile
 from pathlib import Path
 
+NATIVE_PATHS={name:'data/nexus-loader-test-v1/opt/'+folder+name for name,folder in (
+ ('mkindex','frontend/'),('phoenix-player','frontend/'),('player-controls.so','frontend/'),
+ ('player-status.so','frontend/'),('player-livefile.so','frontend/'),
+ ('tuner-manager','tuner-manager/'),('wifi-dma','wifi/'))}
+
+def native_files(directory,expected):
+ directory=Path(directory)
+ lock=json.loads((directory/'native-source-lock.json').read_text())
+ verified={row['file']:row for row in json.loads((directory/'verification.json').read_text())}
+ if set(expected)!=set(NATIVE_PATHS) or set(lock['outputs'])!=set(NATIVE_PATHS):raise ValueError('Incomplete native build receipt')
+ result={}
+ for name,target in NATIVE_PATHS.items():
+  path=directory/name
+  if path.is_symlink():raise ValueError('Native build input must not be a link')
+  data=path.read_bytes();digest=hashlib.sha256(data).hexdigest();row=verified.get(name,{})
+  if (not data.startswith(b'\x7fELF') or digest!=expected[name] or digest!=lock['outputs'][name] or
+      digest!=row.get('sha256') or not row.get('release_metadata_verified') or
+      not row.get('imports_satisfied_by_vendor_libraries')):raise ValueError('Native build receipt mismatch: '+name)
+  result[target]=data
+ return result
+
 def text_data(data):
  try:text=data.decode('utf-8-sig')
  except UnicodeDecodeError:return None
@@ -24,7 +45,7 @@ def app_members(data):
    if item.isfile():files[name.as_posix()]=archive.extractfile(item).read();modes[name.as_posix()]=item.mode
  return files,modes
 
-def pack_apps(data,overrides=None):
+def pack_apps(data,overrides=None,native=None,expected=None):
  files,modes=app_members(data)
  if not files:return data
  original=dict(files)
@@ -34,8 +55,12 @@ def pack_apps(data,overrides=None):
  for name,raw in (overrides or {}).items():
   if text_data(raw) is None or (name in original and text_data(original[name]) is None):raise ValueError('Application source must not replace compiled binaries or images')
   files[name]=raw
+ replacements=native_files(native,expected) if native else {}
+ for name,raw in replacements.items():
+  if name not in original or not original[name].startswith(b'\x7fELF'):raise ValueError('Missing original native component: '+name)
+  files[name]=raw
  for name,raw in original.items():
-  if text_data(raw) is None and files[name]!=raw:raise ValueError('Compiled application member changed')
+  if text_data(raw) is None and files[name]!=raw and name not in replacements:raise ValueError('Compiled application member changed')
  output=io.BytesIO()
  with gzip.GzipFile(fileobj=output,mode='wb',filename='',mtime=0,compresslevel=6) as zipped,tarfile.open(fileobj=zipped,mode='w',format=tarfile.GNU_FORMAT) as archive:
   for name,mode in sorted(modes.items()):
@@ -105,7 +130,7 @@ def export(archive,output):
   target=output/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
  return {'source_files':len(files),'images_included':False}
 
-def repack(archive,output,source=None):
+def repack(archive,output,source=None,native=None):
  if Path(archive).resolve()==Path(output).resolve():raise ValueError('Do not overwrite the original runtime input')
  root,original,modes=read_package(archive);files=clean(original);app_overrides={}
  if source and Path(source).is_dir():
@@ -116,7 +141,13 @@ def repack(archive,output,source=None):
    if name.startswith('payload/') or path.is_symlink():raise ValueError('Runtime source must not contain payload assets or links')
    if name.startswith('apps/'):app_overrides[name.removeprefix('apps/')]=path.read_bytes()
    else:files[name]=path.read_bytes()
- if 'payload/apps.tar.gz' in files:files['payload/apps.tar.gz']=pack_apps(original['payload/apps.tar.gz'],app_overrides)
+ expected=json.loads(files['MANIFEST.json']).get('native',{})
+ if 'payload/apps.tar.gz' in files:
+  files['payload/apps.tar.gz']=pack_apps(original['payload/apps.tar.gz'],app_overrides,native,expected)
+  assembled=app_members(files['payload/apps.tar.gz'])[0]
+  for name,digest in expected.items():
+   if name not in NATIVE_PATHS or hashlib.sha256(assembled.get(NATIVE_PATHS[name],b'')).hexdigest()!=digest:
+    raise ValueError('Runtime native component differs from manifest; provide matching --native-dir: '+name)
  for name,data in original.items():
   if name.startswith('payload/') and name!='payload/apps.tar.gz' and files[name]!=data:raise ValueError('Binary runtime asset changed')
  # The current manifest, not an imported archive name, identifies this release.
@@ -127,8 +158,8 @@ def repack(archive,output,source=None):
   for name,data in sorted(files.items()):
    item=tarfile.TarInfo(root+'/'+name);item.size=len(data);item.uid=item.gid=0;item.uname=item.gname='root';item.mtime=0;item.mode=modes.get(name,0o644)
    target.addfile(item,io.BytesIO(data))
- return {'files':len(files),'compiled_binaries_unchanged':True,'application_sources_prepared':True,'archive_metadata_normalized':True}
+ return {'files':len(files),'compiled_binaries_unchanged':not bool(native),'native_inputs_verified':bool(native),'application_sources_prepared':True,'archive_metadata_normalized':True}
 
 if __name__=='__main__':
- parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--archive',type=Path,required=True);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--repack',action='store_true');parser.add_argument('--source',type=Path)
- args=parser.parse_args();print(json.dumps(repack(args.archive,args.output,args.source) if args.repack else export(args.archive,args.output),indent=2))
+ parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--archive',type=Path,required=True);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--repack',action='store_true');parser.add_argument('--source',type=Path);parser.add_argument('--native-dir',type=Path)
+ args=parser.parse_args();print(json.dumps(repack(args.archive,args.output,args.source,args.native_dir) if args.repack else export(args.archive,args.output),indent=2))

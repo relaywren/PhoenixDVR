@@ -7,6 +7,9 @@ DIRECTORIES=('source','build','tools','tests','dependencies')
 SUFFIXES={'.cs','.py','.sh','.ps1','.ld','.c','.h','.in','.json','.md','.sha256','.tsv','.txt'}
 PRIVATE_PATHS=(re.compile(r'(?i)\b[A-Z]:[\\/]'),re.compile(r'(?i)(?:/Users/[A-Za-z0-9_.-]+/|/home/(?!hybroad/)[A-Za-z0-9_.-]+/)'),re.compile(r'(?i)\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_.-]+'))
 PRIVATE_MATERIAL=(re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----'),re.compile(r'ssh-ed25519 [A-Za-z0-9+/=]{40,}'),re.compile(r'(?i)\bbox[- ](?:one|1)\b'))
+# Internal-policy names are encoded so the policy itself is safe to export.
+NAMING_TERMS=(''.join(map(chr,(70,101,116,99,104))),''.join(map(chr,(77,54,49,54,84))))
+NAMING_PATTERN=re.compile(r'(?i)(?<![a-z0-9_])'+re.escape(NAMING_TERMS[0])+r'(?![a-z0-9_])|'+re.escape(NAMING_TERMS[1]))
 
 def entries(source):
  source=Path(source);files={}
@@ -34,6 +37,7 @@ def audit(files,forbidden=()):
   try:text=data.decode('utf-8-sig')
   except UnicodeDecodeError:errors.append(name+': non-text file');continue
   if any(pattern.search(text) for pattern in PRIVATE_PATHS+PRIVATE_MATERIAL):errors.append(name+': absolute host path, private material or device-specific wording')
+  if NAMING_PATTERN.search(text) or NAMING_PATTERN.search(name):errors.append(name+': prohibited product/model name')
   if any(word.casefold() in text.casefold() for word in forbidden):errors.append(name+': forbidden identifying text')
  if errors:raise ValueError('Source privacy audit failed: '+'; '.join(errors))
 

@@ -162,24 +162,24 @@ def check(package,roots,progress=lambda message:None,ignore_mismatches=False,sel
     if catalog.is_file():requires_maps=requires_maps or json.loads(catalog.read_text()).get('target_firmware',{}).get('remote_maps_directory_required',False)
     rows=[(h,n) for h,n in rows if h!='PRESENT' and not n.startswith('fonts/') and not remote_map(n)]
     files=inventory(roots);browser=latest_browser(files)
-    progress('Selected target browser '+browser.name)
-    if not ignore_mismatches:
-        found=index(roots,{h for h,_ in rows},progress)
-        missing=[name for h,name in rows if h not in found]
-        if missing:raise ValueError('Firmware does not match supported dependencies: '+', '.join(missing))
-        expected=next(h for h,n in rows if n.startswith('runtime/opt/chromium/bin/chrome.'))
-        if sha(browser)!=expected:raise ValueError('Newest target Chrome differs from the known SHA; use the explicit firmware mismatch option to proceed')
-        selected=[(h,'runtime/opt/chromium/bin/'+browser.name if n.startswith('runtime/opt/chromium/bin/chrome.') else n) for h,n in rows]
-    else:
-        # Reference SHA override applies to native firmware; actual-copy hashes remain mandatory.
-        selected=[];found={}
-        for expected,destination in rows:
-            source,destination=find_source(destination,files,browser);actual=sha(source)
-            selected.append((actual,destination));found[actual]=source
-            if selection_report is not None:selection_report.append({'destination':destination,'source':str(source),'expected_sha256':expected,'installed_sha256':actual,'known_sha_matches':actual==expected})
-        progress('Firmware SHA mismatches accepted; '+str(len(selected))+' native firmware files will be copy-verified')
+    maps=list(map_files(browser,set(files),requires_maps))
+    total=len(rows)+len(config_rows)+len(font_rows)+len(maps)
+    current=0
+    def verifying():
+        nonlocal current
+        current+=1
+        progress('Verifying file %d of %d'%(current,total))
+    # Firmware versions vary: select required files by path/name, not dev-box hashes.
+    # The legacy argument is accepted for older callers but cannot enable hash pinning.
+    selected=[];found={}
+    for reference,destination in rows:
+        verifying()
+        source,destination=find_source(destination,files,browser);actual=sha(source)
+        selected.append((actual,destination));found[actual]=source
+        if selection_report is not None:selection_report.append({'destination':destination,'source':str(source),'installed_sha256':actual,'known_sha_matches':None,'policy':'required file; actual copy hash verified'})
     # Target configuration is required, but its contents may vary between devices.
     for _,destination in config_rows:
+        verifying()
         source,destination=find_source(destination,files,browser)
         relative=destination.removeprefix('runtime/')
         if suffix_score(source,relative)!=len(Path(relative).parts):raise ValueError('Required target configuration is missing: '+relative)
@@ -188,11 +188,12 @@ def check(package,roots,progress=lambda message:None,ignore_mismatches=False,sel
     # Fonts are visual assets, not firmware ABI dependencies. Validate format and
     # record actual hashes for copy integrity without requiring the historical SHA.
     for expected,destination in font_rows:
+        verifying()
         source=font_source(destination,files);actual=sha(source)
         selected.append((actual,destination));found[actual]=source
-        progress('Selected font '+source.name+' for '+Path(destination).name+' (copy integrity enforced)')
-        if selection_report is not None:selection_report.append({'destination':destination,'source':str(source),'expected_sha256':expected,'installed_sha256':actual,'known_sha_matches':actual==expected,'policy':'font variant accepted; format and copy verified'})
-    for source,relative in map_files(browser,set(files),requires_maps):
+        if selection_report is not None:selection_report.append({'destination':destination,'source':str(source),'installed_sha256':actual,'known_sha_matches':None,'policy':'font variant accepted; format and copy verified'})
+    for source,relative in maps:
+        verifying()
         actual=sha(source);destination='runtime/opt/chromium/'+relative
         selected.append((actual,destination));found[actual]=source
         if selection_report is not None:selection_report.append({'destination':destination,'source':str(source),'expected_sha256':None,'installed_sha256':actual,'known_sha_matches':None,'policy':'whole remote-map directory; actual copy hash verified'})
@@ -200,14 +201,14 @@ def check(package,roots,progress=lambda message:None,ignore_mismatches=False,sel
 
 
 def preparation_dependencies(prepare,package,vendor,fonts,ko,ignore_mismatch=False):
-    """R12 preparation adapter: retain native checks, allow validated font variants.
+    """Preparation adapter: require target files and validate font variants.
 
     The sealed package stays unchanged; only its dependencies callback is replaced.
     Its package verification, font copy checks and candidate checks remain intact.
     """
     package=Path(package);vendor=Path(vendor)
     catalog=json.loads((package/'project/dependencies/catalog.json').read_text())
-    files=prepare.fingerprint_files(package/'project/dependencies/vendor-files.sha256',vendor,ignore_mismatch)
+    files=prepare.fingerprint_files(package/'project/dependencies/vendor-files.sha256',vendor,True)
     browser_module=prepare.module('package_browser',package/'project/source/frontend/browser.py')
     executable=browser_module.newest(vendor.glob('opt/*/bin/chrome.*'))
     browser_files=[];requires_maps=False
@@ -216,19 +217,19 @@ def preparation_dependencies(prepare,package,vendor,fonts,ko,ignore_mismatch=Fal
         if relative.startswith('bin/chrome.'):relative='bin/'+executable.name
         source=executable.parent.parent/relative
         if not source.is_file():raise ValueError('Required browser dependency is missing: '+relative)
-        if sha(source)!=expected and not ignore_mismatch:raise ValueError('Target browser dependency differs: '+relative)
         browser_files.append((source,relative))
     browser_files.extend(map_files(executable,required=requires_maps or catalog['target_firmware'].get('remote_maps_directory_required',False)))
     for font in catalog['downloads']['fonts']:validate_font(Path(fonts)/font['name'])
     if not Path(ko).is_file():raise ValueError('Target kernel module is missing')
-    if prepare.sha(ko)!=catalog['target_firmware']['module_sha256'] and not ignore_mismatch:raise ValueError('Target kernel module differs')
     return files,browser_files,catalog
 
 
-def copy(rows,found,destination):
+def copy(rows,found,destination,progress=lambda message:None):
     destination=Path(destination)
     if destination.exists():raise ValueError('Harvest destination already exists')
-    for digest,name in rows:
+    for current,(digest,name) in enumerate(rows,1):
+        progress('Copying file %d of %d'%(current,len(rows)))
         target=destination/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(found[digest],target)
+        progress('Verifying file %d of %d'%(current,len(rows)))
         if sha(target)!=digest:raise ValueError('Harvest copy verification failed: '+name)
     return destination

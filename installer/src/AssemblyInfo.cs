@@ -7,7 +7,17 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyProduct("Phoenix")]
 [assembly: AssemblyCompany("Phoenix")]
 [assembly: AssemblyCopyright("Phoenix contributors")]
-[assembly: AssemblyVersion("2026.12.12.42")]
-[assembly: AssemblyFileVersion("2026.12.12.42")]
-[assembly: AssemblyInformationalVersion("2026.12.12-build42")]
+#if FACTORY_TEST
+[assembly: AssemblyVersion("2026.12.15.4402")]
+[assembly: AssemblyFileVersion("2026.12.15.4402")]
+[assembly: AssemblyInformationalVersion("2026.12.13-build44-ipfix1")]
+#elif LEGACY_SETUP
+[assembly: AssemblyVersion("2026.12.17.4413")]
+[assembly: AssemblyFileVersion("2026.12.17.4413")]
+[assembly: AssemblyInformationalVersion("2026.12.17-build44-legacy")]
+#else
+[assembly: AssemblyVersion("2026.12.17.4417")]
+[assembly: AssemblyFileVersion("2026.12.17.4417")]
+[assembly: AssemblyInformationalVersion("2026.12.17-build44")]
+#endif
 [assembly: ComVisible(false)]

@@ -1,0 +1,50 @@
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('learning_import', ROOT/'tools/import-learning-payload.py')
+importer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(importer)
+
+class LearningImportTests(unittest.TestCase):
+    def fixture(self, root, corrupt=False):
+        data = b'pinned payload contents'
+        manifest = json.dumps({'Files': [{'Path': 'phoenix/stage1.sh', 'Bytes': len(data),
+                                         'Sha256': hashlib.sha256(data).hexdigest()}]}).encode()
+        archive = root/'installer.zip'
+        with zipfile.ZipFile(archive, 'w') as source:
+            source.writestr('release/usb-payload/payload.json', manifest)
+            source.writestr('release/usb-payload/phoenix/stage1.sh', b'changed' if corrupt else data)
+        return archive, hashlib.sha256(manifest).hexdigest(), data
+
+    def test_matching_payload_is_imported_without_rebuilding_or_rewriting(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            archive, pin, data = self.fixture(root)
+            with patch.object(importer, 'PAYLOAD_SHA', pin):
+                result = importer.import_payload(archive, root/'out')
+            self.assertTrue(result['build44_payload_unchanged'])
+            self.assertEqual((root/'out/phoenix/stage1.sh').read_bytes(), data)
+
+    def test_wrong_release_is_refused_before_creating_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            archive, _, _ = self.fixture(root)
+            with self.assertRaisesRegex(ValueError, 'original build44'):
+                importer.import_payload(archive, root/'out')
+            self.assertFalse((root/'out').exists())
+
+    def test_corrupt_member_is_refused_before_creating_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            archive, pin, _ = self.fixture(root, corrupt=True)
+            with patch.object(importer, 'PAYLOAD_SHA', pin):
+                with self.assertRaisesRegex(ValueError, 'checksum differs'):
+                    importer.import_payload(archive, root/'out')
+            self.assertFalse((root/'out').exists())

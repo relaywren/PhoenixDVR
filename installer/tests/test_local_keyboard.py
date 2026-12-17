@@ -74,7 +74,7 @@ class KeyboardTests(unittest.TestCase):
     # the echoed command so the assertion proves execution, not just input echo.
     reverse={letter:code for code,letter in kb.LETTERS.items()}
     for char in 'echo abc':emit(57 if char==' ' else reverse[char]);emit(57 if char==' ' else reverse[char],0)
-    emit(28);wait(lambda:terminal.output.count('abc\r\n')>=2)
+    emit(28);wait(lambda:terminal.output.count('abc\n')>=2)
     emit(61);wait(lambda:not terminal.active);self.assertIsNone(terminal.child.poll())
   finally:reader.close();terminal.close();os.close(write_fd)
 

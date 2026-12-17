@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phoenix Wi-Fi for the M616T (Broadcom BCM4360, PCI 14e4:43a0).
+"""Phoenix Wi-Fi support for the DVR.
 
 The box's own stock driver does the work (verified on the DVR, 25 Nov 2026):
   * wifi-dma (Phoenix, in the vendor chroot) gives the driver its DMA memory and loads
@@ -309,7 +309,7 @@ class Radio:
         return match.group(1).lower() if match and match.group(1) != '00:00:00:00:00:00' else None
 
     def configure(self, settings):
-        """The stock M616T station sequence (libzebra yhw_bcmwlan_init/connectAP)."""
+        """The vendor station sequence (libzebra yhw_bcmwlan_init/connectAP)."""
         mac = self.factory_mac()
         self.ip('link', 'set', IFACE, 'down', check=False)
         if mac:

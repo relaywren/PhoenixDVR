@@ -10,6 +10,16 @@ PERSONAL=(re.compile(rb'[A-Za-z]:[\\/]Users[\\/][^\x00\r\n]{1,160}',re.I),
           re.compile(rb'(?:/home/(?!hybroad/)[^/\x00]+/|/Users/[^/\x00]+/)',re.I))
 DEBUG_SUFFIXES=('.pdb','.mdb','.debug','.dwo','.dwp')
 
+# Naming policy: block authored labels in text and executable wide strings.
+NAMING_TERMS=(bytes((70,101,116,99,104)),bytes((77,54,49,54,84)))
+NAMING_PATTERN=re.compile(rb'(?i)(?<![a-z0-9_])'+re.escape(NAMING_TERMS[0])+rb'(?![a-z0-9_])|'+re.escape(NAMING_TERMS[1]))
+# This exact upstream OS is retained byte-for-byte. Its generic English words
+# and external API symbols are reported separately, never treated as our labels.
+UPSTREAM_OS_SHA256='9a69cf0b507d766f5bc4403c91ae7f77f4f49bdb1762022c3d650a8234bfac9b'
+def naming_match(data):
+ variants=(data,data.decode('utf-16-le',errors='ignore').encode('utf-8'),data[1:].decode('utf-16-le',errors='ignore').encode('utf-8'))
+ return any(NAMING_PATTERN.search(v) for v in variants)
+
 def inspect_binary(data,name):
  problems=[]
  if data.startswith(b'MZ'):
@@ -45,11 +55,16 @@ def inspect_binary(data,name):
  return sorted(set(problems))
 
 def verify(paths,baseline_exceptions=()):
- errors=[];accepted=[];stats={'files':0,'binaries':0,'archives':0};budget=0
- def visit(data,name,depth=0):
+ errors=[];accepted=[];upstream_names=[];stats={'files':0,'binaries':0,'archives':0};budget=0
+ def visit(data,name,depth=0,upstream=False):
   nonlocal budget
   stats['files']+=1;budget+=len(data)
   if depth>8 or stats['files']>50000 or budget>2*1024**3:raise ValueError('Release inspection limit exceeded')
+  upstream=upstream or (name.endswith('base-rootfs.tar.gz') and hashlib.sha256(data).hexdigest()==UPSTREAM_OS_SHA256)
+  is_archive=data.startswith(b'PK\x03\x04') or name.lower().endswith(('.tar.gz','.tgz','.tar'))
+  if not is_archive and (naming_match(data) or NAMING_PATTERN.search(name.encode('utf-8'))):
+   entry={'file':name,'problem':'Prohibited product/model name'}
+   (upstream_names if upstream else errors).append(entry)
   if name.lower().endswith(DEBUG_SUFFIXES) or '.dsym/' in name.lower():errors.append({'file':name,'problem':'Debug companion file'})
   if data.startswith((b'MZ',b'\x7fELF')):
    stats['binaries']+=1
@@ -63,18 +78,18 @@ def verify(paths,baseline_exceptions=()):
    stats['archives']+=1
    with zipfile.ZipFile(io.BytesIO(data)) as archive:
     for member in archive.infolist():
-     if not member.is_dir():visit(archive.read(member),name+'!/'+member.filename,depth+1)
+     if not member.is_dir():visit(archive.read(member),name+'!/'+member.filename,depth+1,upstream)
   elif name.lower().endswith(('.tar.gz','.tgz','.tar')):
    stats['archives']+=1
    with tarfile.open(fileobj=io.BytesIO(data),mode='r:*') as archive:
     for member in archive:
-     if member.isfile():visit(archive.extractfile(member).read(),name+'!/'+member.name,depth+1)
+     if member.isfile():visit(archive.extractfile(member).read(),name+'!/'+member.name,depth+1,upstream)
  for path in map(Path,paths):
   if path.is_dir():
    for file in sorted(path.rglob('*')):
     if file.is_file():visit(file.read_bytes(),str(file))
   else:visit(path.read_bytes(),str(path))
- return {'passed':not errors,'stats':stats,'errors':errors,'unchanged_upstream_baseline_findings':accepted}
+ return {'passed':not errors,'stats':stats,'errors':errors,'unchanged_upstream_baseline_findings':accepted,'upstream_naming_matches':upstream_names}
 
 if __name__=='__main__':
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('paths',nargs='+');p.add_argument('--report',type=Path);p.add_argument('--baseline-exceptions',type=Path);a=p.parse_args()

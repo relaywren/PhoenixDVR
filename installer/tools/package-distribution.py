@@ -27,7 +27,7 @@ def validate_payload(payload):
   path=payload/entry['Path']
   if path.stat().st_size!=entry['Bytes'] or sha(path)!=entry['Sha256']:raise ValueError('Payload manifest mismatch: '+entry['Path'])
 
-def publish(exe,payload,source,upstream,destination,name,update=None):
+def publish(exe,payload,source,upstream,destination,name,update=None,legacy=False):
  exe,payload,source,upstream,destination=map(Path,(exe,payload,source,upstream,destination))
  validate_payload(payload)
  if not name or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' for c in name):raise ValueError('Invalid release name')
@@ -46,6 +46,16 @@ def publish(exe,payload,source,upstream,destination,name,update=None):
  (folder/'scripts').mkdir()
  for script in ('format-usb.ps1','update.py'):shutil.copy2(scripts/script,folder/'scripts'/script)
  if update:shutil.copy2(update,folder/update.name)
+ if (source/'README.md').is_file():shutil.copy2(source/'README.md',folder/'README.md')
+ role=('One installer for setup, signed updates, repair and advanced tools.\n'
+       'Choose Set up a new DVR for automatic direct-Ethernet setup.\n'
+       'Use Legacy Installer on the preparation page selects the remote-control method.\n'
+       'No separate legacy download is required.\n')
+ (folder/'README.txt').write_text('Phoenix - build 44\n\n'+role+'\nExtract the whole ZIP and run PhoenixSetup.exe as administrator.\n'
+  'Keep scripts/ and usb-payload/ beside the executable. Prepare the USB with\n'
+  'this current companion package; preparation erases the selected USB.\n'
+  'The storage drive is not formatted by Setup and must already use compatible XFS.\n'
+  'See README.md for the current workflow and full-interface instructions.\n',encoding='utf-8',newline='\n')
  entries=[(p,p.relative_to(folder).as_posix()) for p in folder.rglob('*') if p.is_file()]
  zip_files(installer,entries)
  subprocess.run([sys.executable,str(Path(__file__).with_name('verify-release.py')),str(installer),'--baseline-exceptions',str(Path(__file__).with_name('baseline-upstream-exceptions.json')),'--report',str(destination/(name+'-release-hygiene.json'))],check=True)
@@ -59,4 +69,5 @@ if __name__=='__main__':
  p=argparse.ArgumentParser(description=__doc__)
  for name in ('exe','payload','source','upstream','destination','name'):p.add_argument('--'+name,required=True)
  p.add_argument('--update',help='Optional signed DVR update bundled beside the EXE')
- a=p.parse_args();print(json.dumps(publish(a.exe,a.payload,a.source,a.upstream,a.destination,a.name,a.update),indent=2))
+ p.add_argument('--legacy',action='store_true',help='Describe the full installer/updater variant')
+ a=p.parse_args();print(json.dumps(publish(a.exe,a.payload,a.source,a.upstream,a.destination,a.name,a.update,a.legacy),indent=2))

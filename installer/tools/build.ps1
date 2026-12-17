@@ -1,11 +1,15 @@
-param([string]$Output=(Join-Path $PSScriptRoot '..\build'),[string]$Python='python')
+param([string]$Output=(Join-Path $PSScriptRoot '..\build'),[string]$Python='python',[switch]$FactoryTest,[switch]$Legacy)
 $ErrorActionPreference='Stop'
+if($FactoryTest -and $Legacy){throw 'Choose one installer variant'}
 $sourceRoot=Split-Path $PSScriptRoot -Parent
 $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) {throw '.NET Framework C# compiler was not found'}
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 $Output=(Resolve-Path -LiteralPath $Output).ProviderPath
 $exe=Join-Path $Output 'PhoenixSetup.exe'
+& $Python (Join-Path $PSScriptRoot 'audit-png.py') (Join-Path $sourceRoot 'src\SetupArtData.cs') --report (Join-Path $Output 'png-metadata.json')
+if ($LASTEXITCODE -ne 0) {throw 'Setup PNG metadata audit failed'}
+
 
 # Helper scripts ship as plain files in scripts\ beside the EXE (not embedded resources).
 # The EXE pins their SHA-256 so a changed or damaged copy is refused at run time.
@@ -25,7 +29,7 @@ $manifest=Join-Path $Output 'app.manifest'
 $manifestXml=@'
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="2026.12.12.42" processorArchitecture="amd64" name="Phoenix.Setup" type="win32"/>
+  <assemblyIdentity version="2026.12.17.4417" processorArchitecture="amd64" name="Phoenix.Setup" type="win32"/>
   <description>Phoenix Setup</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security><requestedPrivileges><requestedExecutionLevel level="requireAdministrator" uiAccess="false"/></requestedPrivileges></security>
@@ -36,6 +40,14 @@ $manifestXml=@'
 </assembly>
 '@
 [IO.File]::WriteAllText($manifest,$manifestXml,(New-Object Text.UTF8Encoding($false)))
+if ($FactoryTest) {
+  $manifestXml=$manifestXml.Replace('2026.12.17.4417','2026.12.15.4402')
+  [IO.File]::WriteAllText($manifest,$manifestXml,(New-Object Text.UTF8Encoding($false)))
+}
+if ($Legacy) {
+  $manifestXml=$manifestXml.Replace('2026.12.17.4417','2026.12.17.4413')
+  [IO.File]::WriteAllText($manifest,$manifestXml,(New-Object Text.UTF8Encoding($false)))
+}
 $testManifest=Join-Path $Output 'app-checks.manifest'
 [IO.File]::WriteAllText($testManifest,$manifestXml.Replace('level="requireAdministrator"','level="asInvoker"'),(New-Object Text.UTF8Encoding($false)))
 $checks=Join-Path $Output 'PhoenixSetup-checks.exe'
@@ -72,14 +84,19 @@ foreach ($image in $images) {$writer.Write([byte[]]$image[1])}
 $writer.Flush();[IO.File]::WriteAllBytes($icon,$ico.ToArray());$writer.Dispose()
 
 $keyResource='/resource:'+(Join-Path $sourceRoot 'src\update-public-key.json')+',PhoenixSetup.UpdatePublicKey'
+$learningResource='/resource:'+(Join-Path $sourceRoot 'src\learning\bootstrap.htm')+',PhoenixSetup.LearningPage'
 $sources=@('src\AssemblyInfo.cs','src\Core.cs','src\UsbDiscovery.cs','src\EthernetDiscovery.cs','src\EthernetTransport.cs','src\Updates.cs','src\UsbBoot.cs','src\NetworkDialog.cs','src\Theme.cs','src\Logo.cs','src\Program.cs','tests\SelfTests.cs','tests\UsbDiscoveryTests.cs','tests\UpdateTests.cs') | ForEach-Object {Join-Path $sourceRoot $_}
-& $csc /nologo /codepage:65001 /target:winexe /platform:x64 /debug- /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Management.dll "/win32icon:$icon" "/win32manifest:$manifest" /out:$exe $keyResource $hashFile $sources
+$sources+=@('src\StockBoot.cs','src\LearningRelease.cs','src\ConnectionDiagram.cs','src\LearningSetup.cs','src\UnifiedSetup.cs','src\SetupArt.cs','src\SetupArtData.cs','src\learning\Discovery.cs','src\learning\Network.cs','src\learning\Server.cs','src\learning\Dhcp.cs','tests\StockBootTests.cs','tests\UnifiedSetupTests.cs','tests\DhcpTests.cs') | ForEach-Object {Join-Path $sourceRoot $_}
+$variant=@();if ($FactoryTest) {$variant=@('/define:FACTORY_TEST')}
+if ($Legacy) {$variant=@('/define:LEGACY_SETUP')}
+& $csc /nologo /codepage:65001 /target:winexe /platform:x64 /debug- /optimize+ /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Management.dll "/win32icon:$icon" "/win32manifest:$manifest" /out:$exe $variant $keyResource $learningResource $hashFile $sources
 if ($LASTEXITCODE -ne 0) {throw 'Compilation failed'}
-& $csc /nologo /codepage:65001 /target:winexe /platform:x64 /debug- /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Management.dll "/win32icon:$icon" "/win32manifest:$testManifest" /out:$checks $keyResource $hashFile $sources
+& $csc /nologo /codepage:65001 /target:winexe /platform:x64 /debug- /optimize+ /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Management.dll "/win32icon:$icon" "/win32manifest:$testManifest" /out:$checks $variant $keyResource $learningResource $hashFile $sources
 if ($LASTEXITCODE -ne 0) {throw 'Compilation of the test copy failed'}
 & $Python (Join-Path $PSScriptRoot 'verify-release.py') $exe --report (Join-Path $Output 'release-hygiene.json')
 if ($LASTEXITCODE -ne 0) {throw 'Release hygiene check failed; compiled artifact must not be packaged'}
-$check=Start-Process -FilePath $checks -ArgumentList '--self-test' -WindowStyle Hidden -Wait -PassThru
+$check=Start-Process -FilePath $checks -ArgumentList '--self-test' -WindowStyle Hidden -PassThru
+if (-not $check.WaitForExit(120000)) {Stop-Process -Id $check.Id;throw 'Core tests timed out; inspect self-test-progress.log'}
 if ($check.ExitCode -ne 0) {throw 'Core tests failed; see self-tests.json'}
 $ui=Start-Process -FilePath $checks -ArgumentList '--ui-self-test' -WindowStyle Hidden -PassThru
 if (-not $ui.WaitForExit(10000)) {Stop-Process -Id $ui.Id;throw 'UI discovery responsiveness test hung'}
@@ -87,4 +104,4 @@ if ($ui.ExitCode -ne 0) {throw 'UI responsiveness test failed; see ui-self-test.
 if ($env:PHOENIX_KEEP_CHECKS -ne '1') {Remove-Item -LiteralPath $checks,$testManifest -Force}
 Write-Output "Built and tested: $exe (with scripts\format-usb.ps1 and scripts\update.py)"
 
-& (Join-Path $sourceRoot 'tests\test-format-usb.ps1')
+& (Join-Path $sourceRoot 'tests\test-format-usb.ps1') -ReportPath (Join-Path $Output 'format-tests.json')

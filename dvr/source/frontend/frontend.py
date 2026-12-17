@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import signal
+import shutil
 import subprocess
 import threading
 import time
@@ -111,6 +112,19 @@ class ViewingSettings:
         temporary.write_text(json.dumps(data) + '\n', encoding='utf-8')
         temporary.replace(self.path)
         self.data = data
+
+    @property
+    def continuous_buffer(self):
+        return self.data.get('timeshift_continuous') is True
+
+    @property
+    def buffer_gb(self):
+        value = self.data.get('timeshift_gb')
+        return value if type(value) is int and value > 0 else None
+
+    def max_buffer_gb(self):
+        # Use currently available space, never the filesystem's total capacity.
+        return shutil.disk_usage(self.path.parent).free * 9 // (10 * 10**9)
 
 
 def episode_numbers(row):
@@ -220,6 +234,7 @@ class Menu:
         self.series_booked = set()
         self.viewing = ViewingSettings()
         self.playback_active = False
+        self.buffer_draft = 1
         self.epg_settings = EPGSettings()
         self.wifi_settings = WifiSettings()
         self.network_settings = NetworkSettings()
@@ -240,7 +255,34 @@ class Menu:
                           ('Network configuration', 'network'),
                           ('Restart', 'restart'), ('Power off', 'power-off'),
                           ('Resume last channel on reboot: ' + ('On' if self.viewing.data.get('resume') else 'Off'), 'resume-channel'),
-                          ('Check for Updates', 'updates')]
+                          ('Check for Updates', 'updates'),
+                          ('Live TV Timeshift Options', 'timeshift-options')]
+        elif self.page == 'timeshift-options':
+            self.title = 'LIVE TV TIMESHIFT OPTIONS'
+            size = str(self.viewing.buffer_gb) + ' GB' if self.viewing.buffer_gb else 'Default (4 hours)'
+            continuous = self.viewing.continuous_buffer
+            self.items = [('Size of buffer: ' + size, 'timeshift-size'),
+                          ('Continue Recording to Buffer 24/7' + (' [selected]' if continuous else ''), 'continuous'),
+                          ('Buffer only while watching (default)' + (' [selected]' if not continuous else ''), 'watching'),
+                          ('Back', 'back')]
+            self.message = ('Keeps the last channel buffering in standby and during recordings.' if continuous else
+                            'Stops in standby/recording playback; menus time out after 10 minutes.')
+        elif self.page == 'timeshift-size':
+            self.title = 'SIZE OF BUFFER'
+            self.items = [('Default (4 hours)', 'default'), ('Custom', 'custom'), ('Back', 'back')]
+        elif self.page == 'timeshift-custom':
+            self.title = 'CUSTOM BUFFER SIZE'
+            try:
+                maximum = self.viewing.max_buffer_gb()
+            except OSError:
+                maximum = 0
+            if maximum < 1:
+                self.items = [('Back', 'back')]
+                self.message = 'Not enough available disk space for a 1 GB buffer.'
+            else:
+                self.buffer_draft = max(1, min(self.buffer_draft, maximum))
+                self.items = [('Save buffer size: ' + str(self.buffer_draft) + ' GB', 'save')]
+                self.message = f'Up/Down: change GB. OK: save. Back: cancel. Maximum: {maximum} GB.'
         elif self.page == 'power-off':
             self.title = 'POWER OFF'
             self.items = [('Back', 'back'), ('Power off now', 'confirm')]
@@ -318,6 +360,36 @@ class Menu:
 
     def _command(self, cmd):
         self.message = ''
+        if self.page.startswith('timeshift-'):
+            if self.page == 'timeshift-custom' and cmd in ('UP', 'DOWN'):
+                self.buffer_draft += 1 if cmd == 'UP' else -1
+                self.refresh()
+                return
+            if cmd == 'OK' and self.items:
+                item = self.items[self.selection][1]
+                if item == 'back':
+                    self.back()
+                elif item in ('continuous', 'watching'):
+                    self.viewing.save(timeshift_continuous=item == 'continuous')
+                    self.refresh()
+                elif item == 'default':
+                    self.viewing.save(timeshift_gb=None)
+                    self.back()
+                    self.refresh()
+                elif item == 'custom':
+                    self.buffer_draft = self.viewing.buffer_gb or 1
+                    self.enter('timeshift-custom')
+                elif item == 'save':
+                    # Recheck at commit: recordings can consume space while editing.
+                    maximum = self.viewing.max_buffer_gb()
+                    if not 1 <= self.buffer_draft <= maximum:
+                        raise ValueError('Available space changed. Reduce the buffer size and try again.')
+                    self.viewing.save(timeshift_gb=self.buffer_draft)
+                    self.back()
+                    self.refresh()
+                else:
+                    self.enter(item)
+                return
         if self.page == 'net-edit' and self.network_settings.command(self, cmd):
             return   # typing an address: digits, Left and Right edit it
         if cmd == 'BACK': self.back(); return

@@ -170,7 +170,7 @@ static int session(struct slot *s) {
     struct psi_state *st=&psi_states[s->id];memset(st,0,sizeof *st);
     struct live_av av;struct live_dec dec;void *extra_pcr=NULL;int live_failures=0;
     memset(&av,0,sizeof av);memset(&dec,0,sizeof dec);
-    if(s->live)atomic_store(&live_want,1);
+    if(s->live)atomic_store(&live_want,s->live==1);
     log_slot("ALLOCATE",s,0);heartbeat(s);
     m[0x38/4]=p->frequency/1000;m[0x40/4]=s->bandwidth;
     if(frontend_tune(s->module)){rc=8;goto cleanup;}
@@ -317,6 +317,7 @@ static int valid_tuning(unsigned f,unsigned bw) {
 /* /mux/<hz>[/<bw>]   whole multiplex for Tvheadend (region-free playlist)
  * /stream/<hz>/<sid> one service, PAT rewritten (old per-service Tvheadend muxes)
  * /live/<hz>/<sid>   one service on the reserved live tuner, decoded to the screen
+ * /buffer/<hz>/<sid> the same reserved tuner, initially without screen/audio decoding
  * /lock/<hz>[/<bw>]  tune and report lock only (first-boot frequency sweep) */
 static int parse_target(const char *path,unsigned *f,unsigned *sid,unsigned *bw,int *live,int *mode) {
     char extra;unsigned a=0,b=0;
@@ -326,6 +327,8 @@ static int parse_target(const char *path,unsigned *f,unsigned *sid,unsigned *bw,
     else if(legacy_sscanf(path,"/lock/%u%c",&a,&extra)==1){*f=a;*mode=MODE_LOCK;}
     else if(legacy_sscanf(path,"/live/%u/%u/%u%c",&a,&b,bw,&extra)==3){*f=a;*sid=b;*live=1;}
     else if(legacy_sscanf(path,"/live/%u/%u%c",&a,&b,&extra)==2){*f=a;*sid=b;*live=1;}
+    else if(legacy_sscanf(path,"/buffer/%u/%u/%u%c",&a,&b,bw,&extra)==3){*f=a;*sid=b;*live=2;}
+    else if(legacy_sscanf(path,"/buffer/%u/%u%c",&a,&b,&extra)==2){*f=a;*sid=b;*live=2;}
     else if(legacy_sscanf(path,"/stream/%u/%u%c",&a,&b,&extra)==2){*f=a;*sid=b;}
     else return 0;
     if(*mode==MODE_SERVICE && (*sid<1||*sid>65535))return 0;
@@ -362,9 +365,9 @@ static void send_playlist(int fd) {
     fclose(in);
     reply(fd,200,"audio/x-mpegurl",body,at);
 }
-/* Front-panel LEDs. On the M616T each LED is driven by Nexus GPIOs through the vendor
+/* Front-panel LEDs. On the DVR each LED is driven by Nexus GPIOs through the vendor
  * library's own helper (yhw_gpio_setOutputValue(pin, level)); pins and pairs are from its
- * yhw_M616T_*_LED functions. 4000 and up are always-on (AON) GPIOs in its numbering.
+ * front-panel LED routines. 4000 and up are always-on (AON) GPIOs in its numbering.
  * Power: AON1 high = on (blue), AON0 high = standby. Internet: 48 high = on, 42 high = the
  * other colour. Recording: GPIO 38 (the vendor library calls it the IR LED; unverified). */
 static int (*gpio_set)(int pin,int level);

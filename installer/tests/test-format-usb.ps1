@@ -1,4 +1,5 @@
 # All storage commands are mocked; this suite never accesses physical disks.
+param([string]$ReportPath=(Join-Path $PSScriptRoot '..\build\format-tests.json'))
 $ErrorActionPreference='Stop'
 $recipe=Join-Path $PSScriptRoot '..\src\format-usb.ps1'
 $global:passed=0
@@ -48,5 +49,6 @@ Case 'Boot disk refused before clear' {$global:boot=$true} {Assert ($global:clea
 Case 'System disk refused before clear' {$global:system=$true} {Assert ($global:clears -eq 0) 'System disk cleared'} '*eligible USB data disk*'
 Case 'Size change refused before clear' {$global:actualSize=128GB} {Assert ($global:clears -eq 0) 'Changed disk cleared'} '*identity or size changed*'
 Case 'Formatting failure is reported' {$global:failFormat=$true} {Assert ($global:formats -eq 1) 'Failure not exercised'} '*Synthetic format failure*'
-@{passed=$global:passed;tests=$global:results;physical_disk_access=$false}|ConvertTo-Json -Depth 4|Set-Content -Encoding UTF8 (Join-Path $PSScriptRoot '..\build\format-tests.json')
+New-Item -ItemType Directory -Force -Path (Split-Path $ReportPath -Parent) | Out-Null
+@{passed=$global:passed;tests=$global:results;physical_disk_access=$false}|ConvertTo-Json -Depth 4|Set-Content -Encoding UTF8 $ReportPath
 Write-Output "Passed $global:passed simulated USB formatting checks"

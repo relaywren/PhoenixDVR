@@ -1,5 +1,111 @@
 # Boot and storage design
 
+## Unified installer entry and automatic setup
+
+MainForm is the single normal entry point, retaining updater, repair and advanced
+tools. New-device setup uses its illustrated readiness, existing USB preparation
+and connection pages. The remote requirement is hidden in the automatic path;
+the DVR is turned on at the last Connect step before services start. The shared adapter selector moves to Connect; I'm Ready validates
+a wired selection and starts the existing learning engine embedded in the wizard.
+No network service starts merely by opening a page. The legacy button preserves
+the remote sequence and discovery path without requiring another package.
+
+The embedded engine retains DHCP interface/MAC checks, current-session browser
+reports, root/board/CID/environment checks, boot backup/readback, USB integrity,
+one reboot and the established storage/account prompts. A deliberate USB insertion
+confirmation precedes boot preparation. Only milestone messages and file counts
+are shown; detailed messages remain in the session log. Parent navigation is
+locked while the engine owns resources. Stop cancels work, waits for it to finish,
+then releases services, firewall rules and PC address before allowing another run.
+Closing during work requests that cleanup; close again once it has stopped.
+SetupArt displays embedded PNG illustrations from SetupArtData. The direct-cable image remains ConnectionDiagram.
+
+## Learning connection handoff
+
+The current default test flow adds a one-client DHCP service on UDP 67. It offers
+the selected plan's DVR address with the PC as router and DNS. The original manual
+address screen is retained behind `--manual-network`; learning4 artifacts remain
+available. The DVR must be in Automatic/DHCP mode, with a normal restart if needed.
+
+The receive socket binds ANY because initial DHCP is broadcast. Windows packet
+information supplies the incoming interface index, which is checked before any
+MAC is recorded or any reply generated. Outgoing IPv4 traffic is pinned using
+IP_UNICAST_IF (network-byte-order interface index). Replies use broadcast UDP 68
+so an unconfigured client can receive them. Only Ethernet, no-relay, client-port-68
+messages on the selected interface are accepted. The PC's own MAC is ignored.
+One candidate MAC is pinned for the lifetime of the service; offers alone do not
+activate a lease. ACK, renewal, cached-address NAK, release and decline are handled.
+A decline blocks reuse until a deliberate service restart. DHCP fields and option
+lengths are bounded and checked; unsupported option-overload packets are ignored.
+
+The extra firewall rule permits this executable's LAN DHCP requests from UDP 68
+to UDP 67, including 0.0.0.0/broadcast; software arrival-interface filtering provides
+the port selection. Existing DNS/web firewall rules remain address/peer scoped.
+Startup failure cleans up owned resources. Socket failure or lease loss prevents
+boot preparation. Stop/close disposes DHCP before deleting its rules and PC alias.
+
+A current-session token-authenticated bootstrap `attempted` report gates stock
+shell probing. If no fresh DHCP ACK was seen but the DVR already reaches the PC
+using the selected plan's address, resolve its MAC using SendARP with the selected
+PC source address, verify adapter identity, and pin the same candidate MAC. This
+marks an observed existing connection, not a synthetic lease. An existing DHCP
+candidate cannot be replaced; wrong/own/multicast MACs and declared address
+conflicts are refused. Release/Decline/NAK revoke this observed state. The UI reports
+existing settings rather than waiting for a new lease; verified step 3 status is
+not overwritten by DHCP's earlier waiting message. Socket faults still block boot
+preparation. A few ignored DHCP datagrams log interface/port/size metadata for
+diagnostics without retaining packet bodies.
+Those are discovery signals; the existing root, board, firmware, CID, slot and
+full environment checks still precede boot writes. No transparent interception,
+DHCP client OS reconfiguration, router, ICS, or third-party packet driver is added.
+The RAM setup bridge and pinned USB payload are unchanged.
+
+Protocol references: [DHCP](https://www.rfc-editor.org/rfc/rfc2131),
+[DHCP options](https://www.rfc-editor.org/rfc/rfc2132), and
+[Windows IP socket options](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options).
+
+The default Windows flow replaces factory discovery with isolated direct-cable
+stock access. A temporary PC alias and scoped firewall rules serve catch-all DNS,
+HTTP and HTTPS. DNS names, TLS SNI and Host supply the certificate names and SUI
+origin. The direct browser command starts the stock Telnet shell on 2323; no USB
+event is required to connect. Factory/UART paths remain in the full interface and legacy method.
+
+Inspection checks UID 0, stock runlevel 1, board, kernel/architecture, memory,
+the eMMC CID and agreement of both checksum-validated environment copies. The
+running slots must match the saved selection. The original environment bytes
+are saved before writes. A private resume token, paired PC adapter identity and
+RAM-network addresses are saved durably before STARTUP is selected. RUNLEVEL,
+KERNEL, ROOTFS and every unrelated environment field remain unchanged. Both full
+environment maps are compared after the write; utility success text is insufficient.
+
+Step 3 asks for the prepared stick before boot preparation; Continue runs the remaining handoff automatically. After boot-setting readback, Verifiers are
+copied to RAM and checked in bounded octal chunks before execution. The checksum
+list is pinned to the PC payload, every listed USB member is verified, and the
+network pairing metadata is written and read back privately. A final environment
+check precedes the one reboot request. No eMMC partition is formatted or used to
+stage payloads. The authenticated RAM bridge, retry, storage and configuration
+code is unchanged. The reviewed companion payload is pinned by SHA-256; its setup-display scripts
+include the learning3 terminal fix over the original build44 DVR images.
+
+Cancellation before reboot leaves stock running with the reviewed USB route
+selected. Cancellation after reboot stops PC monitoring and preserves the saved
+Alpine session; it must not launch a second worker. Reconnect resolves the saved
+adapter ID/MAC and uses the existing token, device/slot and SSH checks.
+
+Firmware dependency selection uses required files from approved read-only source
+trees, not fingerprints of the development box. Newer Chrome/native library/module
+versions are accepted automatically; missing dependencies still stop installation.
+The newest supported ARM Chrome must have its required companion resources and
+remote maps. Fonts retain format checks. Actual selected file hashes are captured
+for copy readback only; installer payload hashes and signed updates remain enforced.
+
+The SHA override checkbox/prompts are removed. Protocol 2 retains a constant true
+legacy ignore_sha_mismatches field for interoperability with older RAM installers;
+new bootstrap cannot re-enable reference checks from an old false policy or saved
+connection. Direct preparation and display startup follow the same required-file
+policy. Factory utility presence is required; its dev-box digest is not a gate.
+Firmware-slot/readback/CRC, kernel, memory layout and storage safeguards remain.
+
 The source archive contains the Windows installer, target bootstrap, build tools
 and tests. Runtime images and compiled applications are supplied separately.
 Project paths in this document are relative to the source archive root.
@@ -247,6 +353,15 @@ package verification, before storage selection, configuration approval or
 HDD writes. The host regression tests import the packaged validator and exercise
 valid and invalid network settings; device installation still needs hardware testing.
 
+## Legacy manual Ethernet address
+
+Automatic factory discovery retains the range derived from the inspected firmware.
+Manual IPv4 entry uses canonical dotted-decimal validation without that range
+restriction. A targeted ARP probe accepts only the entered sender address and
+retains the normal Ethernet/ARP structure, destination and self-reply checks.
+Connection inspection accepts the same IPv4 targets and still verifies the factory
+runlevel, supported board, device identity and saved firmware environments.
+
 ## USB discovery
 
 Discovery queries MSFT_Disk, MSFT_Partition and MSFT_Volume directly in
@@ -265,3 +380,67 @@ still requires its existing identity checks and a verified MBR/FAT32 first
 partition. Tests exercise the discovery policy with injected provider results,
 including identity mismatches, unlettered media, protected disks and query failures.
 Physical USB discovery and preparation require Windows hardware validation.
+
+## Setup HDMI shell rendering
+
+The local PTY has a bounded 100-column, 24-row plain-text VT screen. It answers
+cursor-position queries and interprets cursor movement, carriage return, backspace
+and erase operations used by the shell line editor. UTF-8 decoding carries state
+between reads. Colours/modes and OSC titles are consumed without HTML rendering.
+Scrollback is bounded; this is a setup/debug shell, not a full xterm implementation.
+PTY dimensions match the renderer and replies use the same serialized input lock
+as keyboard input. Root access confirmation and local-only HTTP guards remain.
+
+## Connection diagram
+
+The default DHCP connection page shows the user-approved DVR/PC rear-view image
+with a blue direct Ethernet cable and a crossed-out router. The exact approved PNG
+is stored in `ConnectionDiagram.cs` as lossless base64, alongside the existing
+logo pattern, and the raw artwork is kept in the maintained project. Source-only
+exports include the C# data and do not need binary image inputs. A zoomed picture
+box preserves its aspect ratio and owns an image disposed with the form. The
+manual-address fallback keeps its settings display rather than this diagram.
+
+## Setup progress wording
+
+The default connection page gives four ordered steps: power off, leave USB out,
+connect the cable, then power on before pressing I'm Ready. User-facing connection statuses do not name the original
+vendor software. Dependency discovery computes one total covering native files,
+per-device configuration, fonts and remote maps, then emits Verifying file X of Y.
+Copy/readback emits Copying file X of Y and Verifying file X of Y. Detailed paths
+remain in target-harvest.json and failures for diagnostics. No integrity, presence
+or readback check is removed. DVR slot identities remain structured event fields
+without showing device paths in routine progress.
+
+The current diagram uses the user-supplied replacement artwork. Identifying PNG
+metadata chunks are omitted from the embedded copy; IHDR and compressed IDAT bytes
+are unchanged, preserving the exact visible pixels. The original input is untouched. Model-specific marketing
+labels are omitted from installer UI/demo screens and authored review summaries.
+Board/kernel/slot/identity compatibility checks remain unchanged.
+
+## Hardware names and compatibility
+
+Descriptive text uses DVR or BCM9725. DeviceReview.RequiredBoard retains one exact
+internal board identifier for the existing allowlist; SupportedBoard is reused by
+normal, factory and saved-review checks. Private raw hardware reports and test
+fixtures use that value where validation requires it. A short family label is not
+sufficient evidence of compatibility. Vendor ABI names, numeric hardware IDs and
+firmware layout checks remain functional inputs and are not generalized.
+
+PNG setup illustrations are reproducible with `tools/render-setup-art.ps1`.
+The tool generates shaded assets and embeds their pixel-only PNG bytes into
+`src/SetupArtData.cs`; source exports therefore need no external image files.
+`tools/audit-png.py` validates chunk CRCs and permits only IHDR, IDAT and IEND
+for these RGB/RGBA assets. Run it on the embedded data and preview screenshots;
+use `--strip` on new PNG files before distributing them. No metadata, timestamps,
+text chunks, EXIF, profiles or provenance payloads are retained. The shared wizard
+footer owns the only Stop button in the automatic installation flow.
+
+Current artwork placement: keep the USB/cable illustrations on Before you start
+and the supplied connection diagram on Connect. The USB preparation and automatic
+Install pages show no illustration. Done shows only the green checkmark.
+
+Connect now asks the user to turn on the DVR before pressing I'm Ready so
+Windows can activate the Ethernet port before configuring the temporary address.
+HDMI is optional when a TV or monitor is nearby. The following page says
+Connecting to your DVR and does not ask for power-on again.

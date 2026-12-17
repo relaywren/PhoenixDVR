@@ -356,8 +356,10 @@ class Controller:
     def maintenance(self):
         """Runner tick: expire unattended menus and resume after backend startup/wake."""
         self.menu.update_settings.tick()
+        if self.timeshift is not None and hasattr(self.timeshift, 'configure'):
+            self.timeshift.configure(self.menu.viewing)
         with self.lock:
-            if (self.overlay and (self.playing or {}).get('live') and
+            if (not self.menu.viewing.continuous_buffer and self.overlay and (self.playing or {}).get('live') and
                     time.monotonic() - self.menu_activity >= MENU_IDLE_SECONDS):
                 self._remember_viewing(live=False)
                 self.interrupt.set()
@@ -763,7 +765,7 @@ class Controller:
                         'selected':0, 'status':setup.get('message', ''), 'playback':False,
                         'clock':clock(), 'setup':setup}
         m = self.menu
-        if m.page in ('device-info', 'epg-settings', 'wifi', 'network') or m.page.startswith('updates'):
+        if m.page in ('device-info', 'epg-settings', 'wifi', 'network') or m.page.startswith(('updates', 'timeshift-')):
             m.refresh()
         start = m.selection // ROWS * ROWS
         if self.pending and not self.overlay:
@@ -840,7 +842,7 @@ class Controller:
                 watch = self._guide_watch(cmd) or self._resume(cmd)
                 stream = watch[0] if watch else self.menu.command(cmd)
             except Exception as exc:
-                self.menu.message = (str(exc) if self.menu.page.startswith('epg-') and isinstance(exc, ValueError)
+                self.menu.message = (str(exc) if self.menu.page.startswith(('epg-', 'timeshift-')) and isinstance(exc, ValueError)
                                      else 'Error ' + type(exc).__name__ + ' - check log')
                 print('FRONTEND_ACTION_ERROR', type(exc).__name__, str(exc), flush=True)
             else:
@@ -1217,8 +1219,41 @@ class Runner:
         self.launch_index = launch_index or follow_index
         self.index_dir = index_dir
         self.browser = None
+        self.buffer_retry_at = 0.0
+
+    def _background_buffer(self):
+        """Keep capture independent of the screen and the recording player."""
+        ts = self.timeshift
+        if ts is None or not isinstance(ts, Timeshift):
+            return
+        settings = self.c.menu.viewing
+        ts.configure(settings)
+        watching = bool((self.c.playing or {}).get('live')) and not self.c.standby
+        if watching:
+            return  # The live playback path owns tuning and decoder switches.
+        if not settings.continuous_buffer:
+            if ts.writer is not None:
+                ts.stop()
+            self.buffer_retry_at = 0.0
+            return
+        channel = settings.data.get('channel')
+        if not isinstance(channel, str) or not native.UUID.fullmatch(channel):
+            return
+        stream = '/stream/channel/' + channel + '?profile=pass'
+        if ts.running(stream) or time.monotonic() < self.buffer_retry_at:
+            return
+        self.buffer_retry_at = time.monotonic() + 30
+        source = live_tuner_url(ts.api, stream)
+        if source:
+            source = source.replace('/live/', '/buffer/', 1)
+        if ts.begin(stream, source=source, background=True):
+            print('TIMESHIFT_BACKGROUND CHANNEL=' + channel, flush=True)
 
     def play(self, stream, active, local=None):
+        if isinstance(self.timeshift, Timeshift):
+            self.timeshift.configure(self.c.menu.viewing)
+        if not stream.startswith('/stream/'):
+            self._background_buffer()
         if not self.overlay:
             status = self.stop_browser(self.browser)
             self.browser = None
@@ -1283,7 +1318,8 @@ class Runner:
                   ' TIMESHIFT=' + str(int(live)) + ' AUDIO=' + (' '.join(PLAYER_AUDIO) or 'probe'), flush=True)
             while (player is not None and player.poll() is None and not self.stop.wait(0.2)
                    and not self.c.interrupt.is_set()):
-                pass
+                self.c.maintenance()
+                self._background_buffer()
         finally:
             self.stop_player(player)
             if getattr(self, '_current', None) is not None and self._current is not player:
@@ -1303,7 +1339,12 @@ class Runner:
                 except OSError:
                     pass
             if self.timeshift is not None and stream.startswith("/stream/"):
-                self.timeshift.stop()
+                keep = self.c.menu.viewing.continuous_buffer and not self.stop.is_set()
+                if keep:
+                    if getattr(self.timeshift, 'source', None):
+                        manager_decode(False)
+                else:
+                    self.timeshift.stop()
             print('PLAYBACK_EXIT STATUS=' + str(player.returncode if player else 'none'), flush=True)
             self.c.finish_playback(preserve_viewing=self.stop.is_set())
 
@@ -1325,6 +1366,7 @@ class Runner:
         last player (or a finished stand-in), or None when the live tuner is unavailable."""
         ts, c = self.timeshift, self.c
         source = live_tuner_url(ts.api, stream)
+        retained = isinstance(ts, Timeshift) and ts.running(stream)
         if source is None or not ts.begin(stream, source=source):
             return None
         deadline = time.monotonic() + 8
@@ -1336,6 +1378,8 @@ class Runner:
             print('LIVE_TUNER_UNAVAILABLE BYTES=' + str(ts.written), flush=True)
             ts.stop()
             return None
+        if retained:
+            manager_decode(True)  # The background session is now open; its startup cannot undo this.
         full = audio_args(ts.wait_streams(self.stop, 3))
         c.live_switch.clear()
         c.live_stop.clear()
@@ -1496,6 +1540,7 @@ class Runner:
             while not self.stop.is_set():
                 self.c.wake.wait(0.2)
                 self.c.maintenance()
+                self._background_buffer()
                 pending = self.c.take_playback()
                 if pending:
                     self.play(*pending)
@@ -1515,6 +1560,8 @@ class Runner:
                     self.browser = self.launch_browser()
                     print('BROWSER_STARTED AFTER_EXIT', flush=True)
         finally:
+            if self.timeshift is not None:
+                self.timeshift.stop()
             self.stop_browser(self.browser)
             self.browser = None
 
@@ -1962,6 +2009,32 @@ class Timeshift:
         self.freed = 0           # bytes at the start of the file already given back to the disk
         self.written = 0
         self.error = None
+        self.streams = []
+        self.stream, self.source = None, None
+        self.settings, self.settings_key = None, None
+        self.reserve_bytes, self.index_bytes = 0, 0
+        self.freed_at = None
+
+    def configure(self, settings, new_session=False):
+        self.settings = settings
+        key = (settings.buffer_gb, settings.continuous_buffer)
+        if key == self.settings_key and not new_session:
+            return
+        try:
+            available = shutil.disk_usage(self.folder).free
+        except OSError:
+            self.max_bytes = 0
+            return
+        held = max(0, self.written - self.freed) if self.writer is not None else 0
+        budget = available * 9 // 10 + held
+        self.max_bytes = min(settings.buffer_gb * 10**9 if settings.buffer_gb else TIMESHIFT_MAX_BYTES, budget)
+        self.keep_seconds = None if settings.buffer_gb else TIMESHIFT_KEEP_SECONDS
+        self.reserve_bytes = available // 10
+        self.settings_key = key
+
+    def running(self, stream):
+        return (self.stream == stream and self.writer is not None and self.writer.is_alive()
+                and not self.halt.is_set())
 
     def buffered(self):
         """Seconds of live TV since the buffer started, for the overlay; None when not running."""
@@ -1971,28 +2044,43 @@ class Timeshift:
     def buffer_from(self):
         """Earliest second still held (rolling window), on the same scale as buffered()."""
         total = self.buffered()
-        return None if total is None else max(0, total - self.keep_seconds)
+        if total is None:
+            return None
+        earliest = max(0, int((self.freed_at or self.started_at) - self.started_at))
+        return max(earliest, total - self.keep_seconds) if self.keep_seconds is not None else earliest
 
-    def _trim(self, out, marks):
-        """Free data older than keep_seconds. marks: [(time, bytes written)], oldest first."""
-        limit = time.time() - self.keep_seconds
+    def _trim(self, out, marks, required=0, pressure=0):
+        """Keep a rolling time/byte window without changing player/index offsets."""
+        limit = time.time() - self.keep_seconds if self.keep_seconds is not None else None
         upto = 0
-        while marks and marks[0][0] < limit:
-            upto = marks.pop(0)[1]
+        for stamp, size in marks:
+            if limit is not None and stamp < limit:
+                upto = size
         upto -= upto % TIMESHIFT_PUNCH_STEP
+        budget = max(0, self.max_bytes - self.index_bytes)
+        need = max(0, self.written + required - budget, self.freed + pressure if pressure else 0)
+        if need:
+            target = (need + TIMESHIFT_PUNCH_STEP - 1) // TIMESHIFT_PUNCH_STEP * TIMESHIFT_PUNCH_STEP
+            upto = max(upto, min(target, self.written // TIMESHIFT_PUNCH_STEP * TIMESHIFT_PUNCH_STEP))
         if upto > self.freed:
             if self.punch(out.fileno(), upto):
                 self.freed = upto
+                if marks:
+                    self.freed_at = next((stamp for stamp, size in marks if size >= upto), marks[-1][0])
+                while marks and (marks[0][1] <= upto or (limit is not None and marks[0][0] < limit)):
+                    marks.pop(0)
                 print('TIMESHIFT_TRIMMED FREED=' + str(upto), flush=True)
             else:
                 print('TIMESHIFT_TRIM_UNSUPPORTED', flush=True)
                 self.punch = lambda fd, length: False
 
-    def _record(self, stream, ts, halt, source=None):
+    def _record(self, stream, ts, halt, source=None, background=False):
         try:
-            marks, mark_at = [], 0
+            marks, mark_at, space_at = [], 0, -1
             upstream_cm = _manager_open(source) if source else self.api.open(stream)
             with upstream_cm as upstream, open(ts, 'wb') as out:
+                if source and background:
+                    manager_decode(False)  # Capture stays on tuner 4; the screen/player is independent.
                 while not halt.is_set():
                     data = upstream.read(188 * 256)
                     if not data:
@@ -2000,16 +2088,34 @@ class Timeshift:
                         break
                     if self.started_at is None:
                         self.started_at = time.time()
+                    pressure = 0
+                    if (self.settings is not None and self.written - space_at >= (8 << 20)) or space_at == -1:
+                        if self.settings is not None:
+                            self.configure(self.settings)
+                            try:
+                                self.index_bytes = (self.folder/'live.nav').stat().st_size
+                            except OSError:
+                                self.index_bytes = 0
+                            free = shutil.disk_usage(self.folder).free
+                            pressure = max(0, self.reserve_bytes + len(data) - free)
+                        space_at = self.written
+                    if self.written - self.freed + len(data) + self.index_bytes > self.max_bytes or pressure:
+                        self._trim(out, marks, required=len(data), pressure=pressure)
+                        free = shutil.disk_usage(self.folder).free if self.settings is not None else len(data)
+                        if (self.written - self.freed + len(data) + self.index_bytes > self.max_bytes or
+                                free < self.reserve_bytes + len(data)):
+                            print('TIMESHIFT_SPACE_LIMIT', flush=True)
+                            break
                     out.write(data)
                     out.flush()
                     self.written += len(data)
+                    if not self.streams and 188 * 64 <= self.written <= (2 << 20):
+                        with open(ts, 'rb') as first:
+                            self.streams = stream_pids(first.read(self.written))
                     if self.written - mark_at >= TIMESHIFT_PUNCH_STEP:
                         mark_at = self.written
                         marks.append((time.time(), self.written))
                         self._trim(out, marks)
-                    if self.written - self.freed >= self.max_bytes:
-                        print('TIMESHIFT_FULL BYTES=' + str(self.written), flush=True)
-                        break
         except Exception as exc:
             self.error = exc
             print('TIMESHIFT_RECORD_ERROR', type(exc).__name__, 'HTTP=' + str(getattr(exc, 'code', 'none')),
@@ -2018,7 +2124,14 @@ class Timeshift:
     def start(self, stream, stop):
         """Start buffering a /stream/ path. Returns (ts, nav or None) chroot paths once enough
         is on disk, or None if the stream did not start (the caller falls back to the relay)."""
-        self.stop()
+        if self.running(stream):
+            return self.chroot_dir + '/live.ts', self.chroot_dir + '/live.nav' if self.index_ready() else None
+        if self.stop() is False:
+            return None
+        if self.settings is not None:
+            self.configure(self.settings, new_session=True)
+        if self.max_bytes < 2 * TIMESHIFT_PUNCH_STEP:
+            return None
         if not self.folder.is_dir():
             print('TIMESHIFT_UNAVAILABLE no buffer folder', flush=True)
             return None
@@ -2026,6 +2139,7 @@ class Timeshift:
         self._remove()
         self.halt = threading.Event()
         self.written, self.error, self.started_at, self.freed = 0, None, None, 0
+        self.stream, self.source, self.freed_at, self.index_bytes = stream, None, None, 0
         self.streams = []
         self.buffering = True
         self.writer = threading.Thread(target=self._record, args=(stream, ts, self.halt), daemon=True)
@@ -2065,19 +2179,27 @@ class Timeshift:
               ' LEAD=' + str(self.buffered()), flush=True)
         return self.chroot_dir + '/live.ts', index
 
-    def begin(self, stream, source=None):
+    def begin(self, stream, source=None, background=False):
         """Start the buffer without waiting (instant live TV). The follow indexer starts at
         once and waits for the file itself. False when there is no buffer folder."""
-        self.stop()
+        if self.running(stream):
+            return True
+        if self.stop() is False:
+            return False
+        if self.settings is not None:
+            self.configure(self.settings, new_session=True)
+        if self.max_bytes < 2 * TIMESHIFT_PUNCH_STEP:
+            return False
         if not self.folder.is_dir():
             print('TIMESHIFT_UNAVAILABLE no buffer folder', flush=True)
             return False
         self._remove()
         self.halt = threading.Event()
         self.written, self.error, self.started_at, self.freed = 0, None, None, 0
+        self.stream, self.source, self.freed_at, self.index_bytes = stream, source, None, 0
         self.streams, self.buffering = [], False
         self.writer = threading.Thread(target=self._record,
-                                       args=(stream, self.folder/'live.ts', self.halt, source), daemon=True)
+                                       args=(stream, self.folder/'live.ts', self.halt, source, background), daemon=True)
         self.writer.start()
         try:
             self.indexer = self.launch_index(self.chroot_dir + '/live.ts', self.chroot_dir + '/live.nav')
@@ -2088,6 +2210,8 @@ class Timeshift:
 
     def wait_streams(self, stop, seconds):
         """Elementary streams from the buffer's first PMT, waiting up to `seconds`."""
+        if self.streams:
+            return self.streams
         deadline = time.monotonic() + seconds
         while not stop.is_set() and time.monotonic() < deadline:
             if self.written >= 64 << 10:
@@ -2131,11 +2255,16 @@ class Timeshift:
             self.indexer = None
         if self.writer is not None:
             self.writer.join(15)
+            if self.writer.is_alive():
+                print('TIMESHIFT_WRITER_STILL_STOPPING', flush=True)
+                return False
             self.writer = None
         if self.started_at is not None:
             print('TIMESHIFT_STOPPED BYTES=' + str(self.written), flush=True)
         self.started_at = None
+        self.stream, self.source = None, None
         self._remove()
+        return True
 
 
 def browser_launcher(probe, port=PORT):

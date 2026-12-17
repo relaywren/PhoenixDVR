@@ -27,6 +27,13 @@ Python 3.12 or later is required. No third-party Python modules are needed.
 
 ## Runtime inputs
 
+Installation accepts target firmware variants when required files are present.
+Reference digests in dependency catalogs are historical build-input information,
+not installation eligibility gates. Keep required-file, approved-path, browser,
+font and remote-map checks plus actual copy verification. Preparation and display
+startup must not require a development-box fingerprint or a SHA override. Package
+checksums/signatures and native build-input/ABI verification remain separate checks.
+
 Place the compatible Phoenix installer archive at `inputs/installer.zip`:
 
 ```sh
@@ -84,6 +91,22 @@ installation and a normal boot, with menu/network/backend health and preserved
 user state. A manually repaired device does not validate the unmodified package.
 
 ### Frontend checks
+
+Live TV Timeshift Options stores size/mode in the existing viewing settings.
+Default is four hours with the existing 24 GiB safety cap; custom sizes use GB
+(1,000,000,000 bytes) and a rolling byte window. Up/Down edits whole GB, OK commits,
+Back cancels. Selection and commit must both respect 90% of currently free space.
+Runtime rechecks capacity and protects free space as recordings grow. Continuous
+mode captures the last channel during standby/recording playback and disables menu
+idle expiry; default mode keeps the existing stop/ten-minute menu behavior.
+
+This feature needs the matching tuner manager: `/buffer/<frequency>/<sid>[/bw]`
+captures on the fourth tuner with decoding off. Reattaching enables decoding via
+the existing API without discarding the retained buffer. Do not ship the Python
+changes with an older manager. Run `test_timeshift_options`, tuner-manager native
+mocks and the menu JavaScript regression; hardware must check pause/rewind after
+standby/recording playback, size rollover, low disk space, all three recording
+tuners and shutdown cleanup. Background capture must not take the screen/audio.
 
 Update progress must appear immediately and refresh without another remote key.
 Release metadata requests use a ten-second network timeout; package downloads
@@ -205,7 +228,9 @@ python3 -B tools/verify-arm.py --vendor-runtime inputs/vendor-runtime --dist dis
 ```
 
 Component verification is not a complete native bundle receipt. Runtime assembly
-still requires all five binaries and the aggregate source lock.
+still requires all seven binaries and the aggregate source lock. When rebuilding
+only the tuner manager, verify the complete bundle and record which six components
+were reused against unchanged source; do not claim those were recompiled.
 
 It checks ARM ABI, imported symbols, vendor-library exports, glibc versions,
 relocation layout and absence of debug sections or local build paths. Build
@@ -377,3 +402,19 @@ The base .zip is the complete Windows installer and USB payload. The
 exports; -source.zip is the separate DVR source export. Signed updates use
 phoenix-update-YYYY-MM-DD-buildNN.tar.gz. Publish filename-specific SHA-256
 sidecars for every archive. Release/version metadata must identify the same build.
+
+## Required naming gate
+
+Prohibited product/model names defined in the internal build policy must never
+appear in Phoenix-authored code, documentation, UI or generated release content.
+Source export and recursive package inspection enforce this rule; executable wide
+strings and nested authored files are included. Do not put prohibited literals
+into shipped tests or policy text.
+
+Unchanged third-party libraries and OS dependencies are explicitly exempt from
+this naming rule. Preserve their original bytes, including upstream wording and
+API symbols. Keep release-audit exceptions hash-verified and report upstream
+matches separately. The exception does not cover Phoenix-authored wrappers,
+documentation or UI, and does not waive integrity, signature or other release
+checks.
+Release versions and package names use build44 without editorial suffixes.

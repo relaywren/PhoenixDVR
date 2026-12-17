@@ -24,24 +24,19 @@ done
 [ ! -e "$state" ] || { echo 'STOP: existing PID file'; exit 1; }
 [ ! -e /run/nexus-display-attempted ] || { echo 'STOP: reboot before retrying hardware initialization'; exit 1; }
 check() {
- [ -f "$1" ] || { echo "Required dependency missing: $1"; exit 1; }
- if [ "$(cat /etc/phoenix/firmware-policy 2>/dev/null)" = RELAXED_VENDOR_HASHES_V1 ]; then
-  echo "Firmware SHA override accepted: $1"
-  return 0
- fi
- actual=$(md5sum "$1"); [ "${actual%% *}" = "$2" ] || { echo "Fingerprint mismatch: $1"; exit 1; }
+ [ -f "$1" ] && [ -r "$1" ] && [ -s "$1" ] || { echo "Required dependency missing or empty: $1"; exit 1; }
 }
-check "$root/usr/local/bin/nxserver/nxserver" e589d4cc9c098e48a7c62df4aa106cd1
-check "$root/lib/libnexus.so" a7f3e36e4ee1372cb283d9e671f9c8fd
+check "$root/usr/local/bin/nxserver/nxserver"
+check "$root/lib/libnexus.so"
 if grep -E '^nexus ' /proc/modules >/dev/null; then
  echo 'STOP: module already loaded; use a clean boot'; exit 1
 fi
 module=/mnt/recording-disk/alpine-system/modules/nexus.ko
 [ "$setup" = 0 ] || module=/var/lib/phoenix/display/nexus.ko
-check "$module" 11eb1c2850aa30c1706b3cc16b79dece
+check "$module"
 cp "$module" /tmp/nexus-display.ko
 cmp "$module" /tmp/nexus-display.ko
-check /tmp/nexus-display.ko 11eb1c2850aa30c1706b3cc16b79dece
+check /tmp/nexus-display.ko
 mkdir -p /var/log
 sync
 touch /run/nexus-display-attempted

@@ -80,7 +80,7 @@ def ready_target(package,usb_manifest):
             return model,check_space()
         except InterruptedError:raise
         except (ValueError,OSError,subprocess.SubprocessError) as error:
-            request_retry('ready-to-install',error_detail(error)+'\n\nSetup is paused in temporary Alpine; the PC connection is still active. '
+            request_retry('ready-to-install',error_detail(error)+'\n\nSetup is paused in setup environment; the PC connection is still active. '
                           'Correct or reconnect the drive, then click Install Phoenix on the Ready to install page. '
                           'Storage will be scanned and checked again. Blank drives must be prepared separately.',restartable=True,phase='storage-review')
 
@@ -236,12 +236,13 @@ def write_wifi(disk,config):
     return True
 
 def receive_policy():
-    event('need-policy',protocol_version=2,message='Waiting for the selected firmware verification policy')
+    event('need-policy',protocol_version=2,message='Waiting for installer policy (required target files)')
     line=sys.stdin.readline(1024)
     if not line.startswith('PHOENIX_POLICY '):raise ValueError('Expected firmware verification policy')
     policy=json.loads(base64.b64decode(line[15:].strip(),validate=True))
     if not isinstance(policy.get('ignore_sha_mismatches'),bool):raise ValueError('Invalid firmware verification policy')
-    return policy['ignore_sha_mismatches']
+    # Keep protocol 2 compatibility, but firmware reference hashes are never gates.
+    return True
 
 
 def receive_config(model,free):
@@ -358,7 +359,7 @@ def main():
     kernel_slot,root_slot=slots.running(cmdline)
     root_device=slots.root_device(root_slot)
     firmware_slots={'kernel':kernel_slot,'root':root_slot,'root_device':str(root_device)}
-    event('progress',kernel_slot=kernel_slot,root_slot=root_slot,message=f'Using kernel {kernel_slot}, root {root_slot}; GPT-verified stock root {root_device}')
+    event('progress',kernel_slot=kernel_slot,root_slot=root_slot,message='Checking DVR boot settings')
     event('progress',message='Locating and verifying the installer USB')
     usbdev=retry_step('usb-missing','Insert the prepared Phoenix USB, close any shell using its mount, then press Retry. Keep the DVR powered on.',locate_usb)
     def verify_usb():
@@ -375,7 +376,7 @@ def main():
     except (OSError,ImportError,SyntaxError):event('progress',message='This Phoenix package has no network settings support; addresses use DHCP')
     STOCK_ROOT.mkdir(parents=True,exist_ok=True);run('mount','-t','ext4','-o','ro,noload',str(root_device),str(STOCK_ROOT))
     ignore_shas=receive_policy()
-    if ignore_shas:event('progress',message='Ignore SHA mismatches - Proceed at your own risk! Target file presence and installer/copy integrity stay enforced.')
+    event('progress',message='Checking required target firmware files; installer and copy integrity stay enforced.')
     event('progress',message='Locating target vendor dependencies; this may take several minutes')
     roots=[STOCK_ROOT,Path('/var/lib/phoenix/initramfs')]
     selection_report=[]
@@ -392,7 +393,7 @@ def main():
     retry_step('ethernet','Connect Ethernet and check its cable/router, then Retry. Keep the saved PC connection for a direct Ethernet installation.',configure_network)
     # The paired PC supplies its existing maintenance public key. Enable the
     # RAM-only, key-only shell before storage checks can pause on a blank drive.
-    event('terminal-access',access=maintenance_access(),message='Temporary Alpine terminal access checked')
+    event('terminal-access',access=maintenance_access(),message='Setup environment terminal access checked')
     while True:
         model,free=ready_target(package,usb_manifest)
         try:
@@ -418,8 +419,8 @@ def main():
     work.mkdir(mode=0o700,exist_ok=False)
     # Move the package to HDD, keeping preparation below the RAM budget.
     shutil.move(str(package),work/package.name);package=work/package.name
-    vendor=harvest.copy(rows,found,work/'dependencies')
-    (work/'target-harvest.json').write_text(json.dumps({'ignore_sha_mismatches':ignore_shas,'files':selection_report},indent=2)+'\n')
+    vendor=harvest.copy(rows,found,work/'dependencies',lambda msg:event('progress',message=msg))
+    (work/'target-harvest.json').write_text(json.dumps({'firmware_policy':'required-files','files':selection_report},indent=2)+'\n')
     run('umount',str(STOCK_ROOT))
     authorized=public_key
     candidate=work/'candidate'
@@ -447,7 +448,7 @@ def main():
     if write_wifi(DISK,config):event('progress',message='Wi-Fi settings saved for '+config['wifi_ssid'])
     if write_network(DISK,config):event('progress',message='Network settings saved')
     config.pop('wifi_password',None)
-    receipt={'event':'complete','message':('Installation verified; HDD unmounted. Phoenix USB boot is configured.' if ETHERNET else 'Installation verified; HDD unmounted. Recapture BOLT to enable Phoenix boot.'),'package':metadata['package_id'],'ssh_host_fingerprint':metadata['ssh_host_fingerprint'],'hdd_model':model,'boot_trigger':'USB required','hardware_boot_test':'pending','ignore_sha_mismatches':ignore_shas}
+    receipt={'event':'complete','message':('Installation verified; HDD unmounted. Phoenix USB boot is configured.' if ETHERNET else 'Installation verified; HDD unmounted. Recapture BOLT to enable Phoenix boot.'),'package':metadata['package_id'],'ssh_host_fingerprint':metadata['ssh_host_fingerprint'],'hdd_model':model,'boot_trigger':'USB required','hardware_boot_test':'pending','firmware_policy':'required-files'}
     receipt['firmware_slots']=firmware_slots
     receipt['storage']=dict(TARGET)
     # PhoenixSetup saves the boot entry on the PC and shows how to reach the box.
@@ -459,7 +460,7 @@ def main():
 def run_session():
     try:main()
     except InterruptedError:
-        event('stopped',message='Setup stopped at your request. Temporary Alpine remains powered on.')
+        event('stopped',message='Setup stopped at your request. Setup environment remains powered on.')
         return
     except Exception as error:
         # Keep the process and transport alive. Never replay writes or cutover
@@ -472,7 +473,7 @@ def run_session():
                               'Installation writes and cutover will not be replayed. Use Stop setup only when you want to end this session.',
                               restartable=False,phase=SESSION_PHASE)
         except InterruptedError:
-            event('stopped',message='Setup stopped at your request. Temporary Alpine remains powered on.')
+            event('stopped',message='Setup stopped at your request. Setup environment remains powered on.')
 
 
 if __name__=='__main__':run_session()

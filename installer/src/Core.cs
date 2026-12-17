@@ -34,10 +34,14 @@ namespace PhoenixSetup {
   }
  }
  public sealed class DeviceReview {
+  // Exact device-tree/bootloader identity required by the existing allowlist.
+  internal const string RequiredBoard="BCM97252SSV";
+  public const string BoardFamily="BCM9725";
+  public static bool SupportedBoard(string identity){return identity!=null&&identity.Contains(RequiredBoard);}
   public const string MemoryLayout="vmalloc=380m bmem=768m@1279m bmem=970m@2099m";
   public string Identity, Startup, Kernel, Rootfs,Memory=MemoryLayout,Runlevel="1";
   public bool StartupAbsent;
-  public bool Compatible {get{return Identity!=null&&Identity.Contains("BCM97252SSV")&&BootSlots.Valid(Kernel)&&BootSlots.Valid(Rootfs)&&Memory==MemoryLayout&&(Runlevel=="1"||Runlevel=="4");}}
+  public bool Compatible {get{return SupportedBoard(Identity)&&BootSlots.Valid(Kernel)&&BootSlots.Valid(Rootfs)&&Memory==MemoryLayout&&(Runlevel=="1"||Runlevel=="4");}}
   public static string Value(string reply,string key){
    var m=Regex.Match(reply,@"(?:^|[\r\n])\s*"+Regex.Escape(key)+@"[ \t]*=[ \t]*([^\r\n]*)");
    if(m.Success)return m.Groups[1].Value.Trim();
@@ -147,7 +151,8 @@ namespace PhoenixSetup {
    while(watch.Elapsed.TotalSeconds<180){output+=Read();if(output.Contains("PHOENIX_DIAGNOSTICS_READY"))return;if(output.Contains("PHOENIX_STAGE1_STOPPED")||output.Contains("Kernel panic")||Capture.Prompt(output))throw new IOException("Diagnostic Linux boot stopped. Check serial.log and prepare the latest USB payload.");if(output.Length>4*1024*1024)throw new IOException("Oversized diagnostic boot log");Thread.Sleep(20);}
    throw new TimeoutException("Diagnostic Linux did not report readiness. COM port released; inspect the logs or connect a terminal.");
   }
-  public void MonitorInstaller(Func<Dictionary<string,object>,string> credentials,Action<Dictionary<string,object>> progress,bool ignoreVendorHashes=false,Func<string> recoveryKey=null,DeviceReview expectedSlots=null,Func<Dictionary<string,object>,bool> retry=null){
+  // Legacy bool kept for callers; required-file policy is unconditional.
+  public void MonitorInstaller(Func<Dictionary<string,object>,string> credentials,Action<Dictionary<string,object>> progress,bool ignoreVendorHashes=true,Func<string> recoveryKey=null,DeviceReview expectedSlots=null,Func<Dictionary<string,object>,bool> retry=null){
    string pending="";bool sent=false,policySent=false,slotsVerified=expectedSlots==null;var quiet=Stopwatch.StartNew();
    while(quiet.Elapsed.TotalMinutes<15){string s=Read();if(s.Length>0)quiet.Restart();pending+=s;if(pending.Length>262144)throw new IOException("Oversized serial line");int at;
     while((at=pending.IndexOf('\n'))>=0){string line=pending.Substring(0,at).TrimEnd('\r');pending=pending.Substring(at+1);
@@ -162,7 +167,7 @@ namespace PhoenixSetup {
      if(kind=="need-policy"){
       if(policySent||sent||!slotsVerified)throw new IOException("Unexpected policy request or firmware slots not verified");
       if(!evt.ContainsKey("protocol_version")||Convert.ToInt32(evt["protocol_version"])!=2)throw new IOException("Incompatible USB installer protocol; prepare the updated USB payload");
-      Line("PHOENIX_POLICY "+Convert.ToBase64String(Encoding.UTF8.GetBytes(Json.Write(new{ignore_sha_mismatches=ignoreVendorHashes}))));policySent=true;
+      Line("PHOENIX_POLICY "+Convert.ToBase64String(Encoding.UTF8.GetBytes(Json.Write(new{target_file_policy="required-files",ignore_sha_mismatches=true}))));policySent=true;
      }
      else if(kind=="need-config"){
       if(!policySent)throw new IOException("USB installer is out of date; prepare the updated payload before sending credentials");
@@ -346,7 +351,7 @@ namespace PhoenixSetup {
    if(now.FileSystem!="FAT32"||now.PartitionStyle!="MBR"||now.PartitionNumber!=1)throw new IOException("BOLT requires the first partition on an MBR/FAT32 USB. Select format, or prepare that layout first.");
    string target=now.Drive+":\\";if(Directory.Exists(System.IO.Path.Combine(target,"phoenix")))throw new IOException("This stick already contains phoenix. Use another stick or archive it yourself.");
    long bytes=0;foreach(var f in m.Files)bytes+=f.Bytes;if(new DriveInfo(target).AvailableFreeSpace<bytes+32L*1024*1024)throw new IOException("Insufficient USB free space");
-   foreach(var f in m.Files){token.ThrowIfCancellationRequested();string dest=Resolve(target,f.Path);Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dest));progress("Copying "+f.Path);File.Copy(Resolve(bundle,f.Path),dest,false);using(var flush=new FileStream(dest,FileMode.Open,FileAccess.ReadWrite,FileShare.Read)){flush.Flush(true);}if(Json.Sha(dest)!=f.Sha256)throw new IOException("USB readback failed: "+f.Path);}
+   int verified=0;foreach(var f in m.Files){token.ThrowIfCancellationRequested();string dest=Resolve(target,f.Path);Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dest));progress("Copying file "+(verified+1)+" of "+m.Files.Count);File.Copy(Resolve(bundle,f.Path),dest,false);using(var flush=new FileStream(dest,FileMode.Open,FileAccess.ReadWrite,FileShare.Read)){flush.Flush(true);}progress("Verifying file "+(++verified)+" of "+m.Files.Count);if(Json.Sha(dest)!=f.Sha256)throw new IOException("USB readback failed: "+f.Path);}
    File.Copy(System.IO.Path.Combine(bundle,"payload.json"),System.IO.Path.Combine(target,"payload.json"),false);progress("USB prepared and readback verified. Safely eject it in Windows.");
   }
  }

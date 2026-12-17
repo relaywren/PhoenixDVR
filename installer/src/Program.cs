@@ -19,9 +19,9 @@ namespace PhoenixSetup {
    string command=null;
    if(access!=null&&access.Valid&&File.Exists(keyPath))command=access.PowerShellCommand(keyPath);
    string text="Keep Phoenix Setup open and the DVR powered on. Terminal access does not stop or restart installation.\r\n\r\n";
-   if(command!=null)text+="SSH to temporary Alpine\r\nOpen PowerShell on this PC and paste the command below.\r\nWhen SSH asks to trust the host, compare its fingerprint with:\r\n"+access.host_fingerprint+"\r\nOnly accept if it matches. If SSH reports a changed key, stop and verify the device.\r\n\r\n"+command+"\r\n\r\nType exit to close SSH. Keep the Ethernet cable connected.\r\n\r\n";
+   if(command!=null)text+="SSH to setup environment\r\nOpen PowerShell on this PC and paste the command below.\r\nWhen SSH asks to trust the host, compare its fingerprint with:\r\n"+access.host_fingerprint+"\r\nOnly accept if it matches. If SSH reports a changed key, stop and verify the device.\r\n\r\n"+command+"\r\n\r\nType exit to close SSH. Keep the Ethernet cable connected.\r\n\r\n";
    else text+="PC SSH access is not confirmed for this setup stage, so no SSH command is available yet.\r\nThe current USB image starts key-only SSH after initial firmware and network checks.\r\nReopen this window when Setup reports SSH is ready. Older running USB images\r\nonly offer SSH at some recovery checkpoints.\r\n\r\n";
-   text+="HDMI terminal in temporary Alpine\r\nConnect a USB keyboard to the DVR and use its HDMI display.\r\nOnce the Phoenix setup status screen appears, press F2, then F2 again to confirm.\r\nPress F3 to return to setup status. This is a root debugging shell with a basic US keyboard map.\r\nThe Keyboard line shows Linux detection and recent input; if it is missing,\r\nthe running USB image predates the direct keyboard support.\r\n\r\nBefore temporary Alpine starts, this HDMI shell is not available.\r\nClose terminal sessions before resuming installation; avoid changing disks while installation is writing.\r\nUART users: keep the installer serial connection open; use HDMI or confirmed SSH alongside it.";
+   text+="HDMI terminal in setup environment\r\nConnect a USB keyboard to the DVR and use its HDMI display.\r\nOnce the Phoenix setup status screen appears, press F2, then F2 again to confirm.\r\nPress F3 to return to setup status. This is a root debugging shell with a basic US keyboard map.\r\nThe Keyboard line shows Linux detection and recent input; if it is missing,\r\nthe running USB image predates the direct keyboard support.\r\n\r\nBefore setup environment starts, this HDMI shell is not available.\r\nClose terminal sessions before resuming installation; avoid changing disks while installation is writing.\r\nUART users: keep the installer serial connection open; use HDMI or confirmed SSH alongside it.";
    Details.Text=text;CopyCommand.Enabled=command!=null;CopyCommand.Click+=(s,e)=>Copy(command);
    var all=new Button{Text="Copy all instructions",AutoSize=true};all.Click+=(s,e)=>Copy(Details.Text);
    var close=new Button{Text="Close",AutoSize=true,DialogResult=DialogResult.Cancel};
@@ -31,8 +31,15 @@ namespace PhoenixSetup {
   void Copy(string value){try{Clipboard.SetText(value);}catch(System.Runtime.InteropServices.ExternalException){MessageBox.Show(this,"The clipboard is busy. Select the text and press Ctrl+C, or try again.",Text);}}
  }
  public static class SetupVersion {
-  public const string App="build42";
-  public const string Phoenix="2026.12.12-build42";
+#if FACTORY_TEST
+  public const string App="build44-ipfix1";
+#elif LEGACY_SETUP
+  public const string App="build44-legacy";
+#else
+  public const string App="build44";
+#endif
+  public const bool UnifiedDefault=true;
+  public const string Phoenix="2026.12.17-build44";
  }
  public static class TimeZones {
   // Windows time zone ids mapped to the IANA names the box uses. Unknown zones fall back to Sydney.
@@ -126,12 +133,11 @@ namespace PhoenixSetup {
   public StorageDialog(Dictionary<string,object> evt){
    Text="Choose Phoenix storage";Size=new Size(820,430);StartPosition=FormStartPosition.CenterParent;Font=new Font("Segoe UI",10);MinimizeBox=false;MaximizeBox=false;
    var panel=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(20)};Controls.Add(panel);
-   panel.Controls.Add(new Label{Text="Choose the drive for Phoenix applications, settings and recordings.\nFor external storage, connect the HDD to the other USB port. Keep the boot stick connected.\nThe installer USB is excluded. Using an existing XFS drive retains unrelated files.",AutoSize=true,MaximumSize=new Size(750,0)});
-   var disks=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=750};foreach(var d in StorageProtocol.Disks(evt))disks.Items.Add(d);disks.SelectedIndex=-1;panel.Controls.Add(disks);
-   panel.Controls.Add(new Label{Text="Phoenix Setup does not partition or format the storage drive.\nFor a blank/replacement drive, prepare an XFS first partition separately.\nIt must support the DVR's Linux 4.1 kernel (legacy XFS; modern default features may not).\nNTFS, exFAT and FAT32 storage partitions cannot be used.\nAfter preparation, reconnect the drive and return to Ready to install.",AutoSize=true,MaximumSize=new Size(750,0),Margin=new Padding(3,18,3,5)});
-   var hint=new Label{Text="Choose an already prepared drive.",AutoSize=true};panel.Controls.Add(hint);
-   var buttons=new FlowLayoutPanel{AutoSize=true,Margin=new Padding(3,16,3,3)};var go=new Button{Text="Use selected drive",AutoSize=true};var stop=new Button{Text="Back to Ready",DialogResult=DialogResult.Cancel,AutoSize=true};buttons.Controls.Add(go);buttons.Controls.Add(stop);panel.Controls.Add(buttons);CancelButton=stop;
-   go.Enabled=false;disks.SelectedIndexChanged+=(s,e)=>{var d=disks.SelectedItem as StorageDisk;go.Enabled=d!=null&&d.xfs;hint.Text=d!=null&&!d.xfs?"This drive needs preparation on another computer before it can be used.":"Choose an already prepared drive.";};
+   panel.Controls.Add(new Label{Text="Which drive should we install Phoenix?\n\nAn external drive can be plugged into the second USB port, or we can use the internal drive.\nAn external drive must be pre-formatted with XFS (Linux 4.1 compatible) - See our github page for details.",AutoSize=true,MaximumSize=new Size(750,0)});
+   var disks=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=750};foreach(var d in StorageProtocol.Disks(evt))disks.Items.Add(d);panel.Controls.Add(disks);
+   var buttons=new FlowLayoutPanel{AutoSize=true,Margin=new Padding(3,16,3,3)};var go=new Button{Text="Install",AutoSize=true};var stop=new Button{Text="Cancel",DialogResult=DialogResult.Cancel,AutoSize=true};buttons.Controls.Add(go);buttons.Controls.Add(stop);panel.Controls.Add(buttons);CancelButton=stop;
+   go.Enabled=false;disks.SelectedIndexChanged+=(s,e)=>{var d=disks.SelectedItem as StorageDisk;go.Enabled=d!=null&&d.xfs;};
+   for(int i=0;i<disks.Items.Count;i++)if(((StorageDisk)disks.Items[i]).transport=="sata"){disks.SelectedIndex=i;break;}
    go.Click+=(s,e)=>{try{var d=disks.SelectedItem as StorageDisk;if(d==null)throw new IOException("Select a drive first");Result=StorageProtocol.Reply(evt,d.device);DialogResult=DialogResult.OK;Close();}catch(Exception error){MessageBox.Show(this,error.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Information);}};
    Theme.Apply(this);
   }
@@ -146,14 +152,13 @@ namespace PhoenixSetup {
    Theme.Apply(this);
   }
  }
- public sealed class MainForm:Form {
+ public sealed partial class MainForm:Form {
   // ---- existing operation controls (behaviour unchanged) ----
   readonly RichTextBox log=new RichTextBox{ReadOnly=true,Dock=DockStyle.Fill,BackColor=Theme.Field,ForeColor=Color.FromArgb(205,184,170),Font=new Font("Consolas",9),BorderStyle=BorderStyle.None};
   readonly Label status=new Label{Text="",Dock=DockStyle.Fill,AutoSize=false,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Theme.Muted,Padding=new Padding(10,0,10,0),AutoEllipsis=true};
   readonly ComboBox disks=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=560},ports=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=250};
   readonly TextBox bundle=new TextBox{Width=670};readonly CheckBox erase=new CheckBox{Text="Erase everything on the stick first (recommended)",AutoSize=true,Checked=true},off=new CheckBox{Text="The DVR is powered off",AutoSize=true},finalOff=new CheckBox{Text="The DVR is powered off",AutoSize=true};
   readonly Button prepare=new Button{Text="Prepare USB stick",AutoSize=true,Tag=Theme.Primary},verify=new Button{Text="Verify UART adapter",AutoSize=true},capture=new Button{Text="Capture BOLT",AutoSize=true},install=new Button{Text="Install Phoenix",AutoSize=true,Enabled=false,Tag=Theme.Primary},commit=new Button{Text="Capture BOLT and enable Phoenix boot",AutoSize=true,Enabled=false},cancel=new Button{Text="Stop",AutoSize=true,Enabled=false,Visible=false};
-  readonly CheckBox ignoreShas=new CheckBox{Text="Ignore SHA mismatches - Proceed at your own risk!",AutoSize=true};
   readonly Label supported=new Label{Text="\u2713  Your DVR is supported",ForeColor=Theme.Ok,Font=new Font("Segoe UI Semibold",12),AutoSize=true,Visible=false},installHint=new Label{Text="",AutoSize=true,Visible=false};
   readonly Label review=new Label{AutoSize=true,MaximumSize=new Size(820,0),ForeColor=Theme.Muted},finish=new Label{AutoSize=true,MaximumSize=new Size(820,0),ForeColor=Theme.Muted};
   readonly Label friendly=new Label{AutoSize=true,MaximumSize=new Size(820,0),Font=new Font("Segoe UI",10.5f)};
@@ -161,7 +166,7 @@ namespace PhoenixSetup {
   readonly ComboBox ethernetAdapters=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=560};
   readonly CheckBox knownAddress=new CheckBox{Text="I know the DVR's setup address (skip the search):",AutoSize=true,Margin=new Padding(3,6,3,3)};readonly TextBox knownAddressText=new TextBox{Width=160};
   readonly Button findBox=new Button{Text="I've pressed the buttons, find my DVR",AutoSize=true,Tag=Theme.Primary};
-  readonly Button reconnectAlpine=new Button{Text="Reconnect to temporary Alpine\u2026",AutoSize=true},restoreAlpineSsh=new Button{Text="Restore temporary Alpine SSH access\u2026",AutoSize=true};
+  readonly Button reconnectAlpine=new Button{Text="Reconnect to setup environment\u2026",AutoSize=true},restoreAlpineSsh=new Button{Text="Restore setup environment SSH access\u2026",AutoSize=true};
   string keySession;
   string KeySession{get{return keySession??session;}}
   EthernetInstallLink ethernet;
@@ -192,7 +197,7 @@ namespace PhoenixSetup {
   readonly ProgressBar working=new ProgressBar{Style=ProgressBarStyle.Marquee,Width=560,Height=8,Visible=false,MarqueeAnimationSpeed=30};
   readonly List<Control> advancedOnly=new List<Control>(),simpleOnly=new List<Control>();
   readonly Dictionary<FlowLayoutPanel,PageInfo> pages=new Dictionary<FlowLayoutPanel,PageInfo>();
-  FlowLayoutPanel pHome,pReady,pUsb,pConnect,pFind,pInstall,pDone,pUtil,pUpdate,pHelp,pStick,current;
+  FlowLayoutPanel legacyNetworkPanel,pHome,pReady,pUsb,pConnect,pFind,pInstall,pDone,pUtil,pUpdate,pHelp,pStick,current;
   // Fix a problem > Create a new USB stick / Change bootup.
   readonly ComboBox stickDisks=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=560};
   readonly CheckBox stickErase=new CheckBox{Text="Erase everything on the stick first (recommended)",AutoSize=true,Checked=true};
@@ -220,25 +225,26 @@ namespace PhoenixSetup {
    // Stop is never a default or tab-stop target, and asks first, so a stray Enter can't stop monitoring.
    cancel.TabStop=false;
    cancel.Click+=(s,e)=>{
-    if(readyDecision!=null){if(MessageBox.Show(this,"Stop this installer session and close its connection? Temporary Alpine stays powered on.","Stop setup",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes)readyDecision.TrySetResult(false);return;}
+    if(automaticActive){automaticFlow.StopEmbedded();return;}
+    if(readyDecision!=null){if(MessageBox.Show(this,"Stop this installer session and close its connection? Setup environment stays powered on.","Stop setup",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes)readyDecision.TrySetResult(false);return;}
     if(busy&&cancellation!=null){
      string question=current==pUpdate?"Stop watching this update?\n\nIf the DVR has already started, it carries on by itself. Leave it switched on. Press Update my DVR again later and Setup picks it up where it is.":"Stop here?\n\nIf the DVR has already started installing, it carries on by itself. Leave it switched on with the cable connected. To pick it up again, choose Fix a problem, then Setup stopped partway.";
      if(MessageBox.Show(this,question,"Stop",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes)cancellation.Cancel();
     }else if(discovery!=null)discovery.Cancel();
    };cancel.EnabledChanged+=(s,e)=>cancel.Visible=cancel.Enabled;
    back.Click+=(s,e)=>{PageInfo info;if(!busy&&current!=null&&pages.TryGetValue(current,out info)&&info.Back!=null)Go(info.Back);};
-   next.Click+=(s,e)=>{PageInfo info;if(current==pDone){Go(pHome);return;}if(!busy&&current!=null&&pages.TryGetValue(current,out info)&&info.Next!=null)Go(info.Next);};
+   next.Click+=(s,e)=>{PageInfo info;if(current==pDone){Go(pHome);return;}if(!busy&&current==pConnect&&!legacyInstall){BeginAutomatic();return;}if(!busy&&current!=null&&pages.TryGetValue(current,out info)&&info.Next!=null)Go(info.Next);};
    advView.CheckedChanged+=(s,e)=>ApplyView();
 
-   BuildHome();BuildReady();BuildUsb();BuildConnect();BuildFind();BuildInstall();BuildDone();BuildUtilities();BuildUpdate();BuildHelp();BuildStick();
+   BuildHome();BuildReady();BuildUsb();BuildConnect();BuildFind();BuildInstall();BuildDone();BuildUtilities();BuildUpdate();BuildHelp();BuildStick();BuildAutomatic();
    pages[pReady].Next=pUsb;pages[pUsb].Next=pConnect;pages[pConnect].Next=pFind;
 
    prepare.Click+=(s,e)=>Prepare();verify.Click+=(s,e)=>Verify();capture.Click+=(s,e)=>CaptureDevice(false);install.Click+=(s,e)=>Install();commit.Click+=(s,e)=>CaptureDevice(true);
-   FormClosing+=(s,e)=>{if(busy&&MessageBox.Show(this,current==pUpdate?"Close Phoenix Setup? The update carries on in the DVR. Keep it switched on with its USB stick in. To check on it later, open Phoenix Setup and choose Update my DVR.":"Close Phoenix Setup? Setup carries on in the DVR. Leave it switched on, with the USB stick and cable connected. To pick it up again, open Phoenix Setup and choose Fix a problem, then Setup stopped partway.","Close Phoenix Setup",MessageBoxButtons.YesNo)!=DialogResult.Yes){e.Cancel=true;return;}if(discovery!=null)discovery.Cancel();if(cancellation!=null)cancellation.Cancel();if(link!=null)link.Dispose();if(ethernet!=null)ethernet.Dispose();ReleaseUtilityFactory();ReleaseRecoveryAccess();};
+   FormClosing+=(s,e)=>{if(automaticFlow!=null&&!automaticFlow.CloseEmbedded()){e.Cancel=true;return;}if(busy&&MessageBox.Show(this,current==pUpdate?"Close Phoenix Setup? The update carries on in the DVR. Keep it switched on with its USB stick in. To check on it later, open Phoenix Setup and choose Update my DVR.":"Close Phoenix Setup? Setup carries on in the DVR. Leave it switched on, with the USB stick and cable connected. To pick it up again, open Phoenix Setup and choose Fix a problem, then Setup stopped partway.","Close Phoenix Setup",MessageBoxButtons.YesNo)!=DialogResult.Yes){e.Cancel=true;return;}if(discovery!=null)discovery.Cancel();if(cancellation!=null)cancellation.Cancel();if(link!=null)link.Dispose();if(ethernet!=null)ethernet.Dispose();ReleaseUtilityFactory();ReleaseRecoveryAccess();};
    Shown+=(s,e)=>{RefreshDisks();RefreshPorts();RefreshUtilityChoices();Append("Session logs: "+session+"\r\n");if(demo)Append("DEMO: no USB or UART operations are performed.\r\n");};
    if(demo){disks.Items.Add(new UsbDisk{Number=2,Drive="E",FriendlyName="Example USB",Size=16000000000,FileSystem="FAT32",PartitionStyle="MBR",PartitionNumber=1,UniqueId="DEMO",BusType="USB"});disks.SelectedIndex=0;ports.Items.Add("COM5 \u2014 Example UART");ports.SelectedIndex=0;}
    Theme.Apply(this);header.Title.BackColor=header.Subtitle.BackColor=Color.Transparent;
-   Go(pHome);ApplyView();
+   SetInstallMethod(false);Go(pHome);ApplyView();
   }
 
   // ---------- page building helpers ----------
@@ -275,7 +281,7 @@ namespace PhoenixSetup {
    var setup=new ChoiceCard("First time","Set up a new DVR","Install Phoenix on a DVR that still runs its original software. About 30 minutes.",true);
    var update=new ChoiceCard("Already using Phoenix","Update my DVR","Get a newer version over your home network. Recordings and settings are kept.",false);
    var help=new ChoiceCard("Something went wrong","Fix a problem","Pick up a setup that stopped, or get help with a DVR that isn't working.",false);
-   setup.Click+=(s,e)=>Go(pReady);update.Click+=(s,e)=>Go(pUpdate);help.Click+=(s,e)=>Go(pHelp);
+   setup.Click+=(s,e)=>{SetInstallMethod(false);Go(pReady);};update.Click+=(s,e)=>Go(pUpdate);help.Click+=(s,e)=>Go(pHelp);
    var cards=Row(setup,update,help);cards.Margin=new Padding(0,14,0,10);pHome.Controls.Add(cards);
    Add(pHome,AdvHeading("Tools for technical users"));
    var utilities=new Button{Text="Utilities: UART, BOLT and factory terminal",AutoSize=true};utilities.Click+=(s,e)=>Go(pUtil);
@@ -287,9 +293,10 @@ namespace PhoenixSetup {
    pReady=Page("Set up a new DVR","About 30 minutes",0);pages[pReady].Back=pHome;pages[pReady].Next=pUsb;pages[pReady].NextLabel="I've got everything";
    Add(pReady,Heading("Before you start, grab these"));
    Add(pReady,Lead("You'll need them in the next few minutes. Setup takes about 30 minutes."));
-   Add(pReady,Item(1,"A USB stick, up to 64 GB","It stays in the DVR afterwards. Everything on it will be erased. The recordings disk inside the DVR is kept."));
-   Add(pReady,Item(2,"A network cable","To plug the DVR straight into this computer for a little while."));
-   Add(pReady,Item(3,"The DVR's remote","You'll press a few buttons to put the DVR into setup mode."));
+   Add(pReady,IllustratedItem("usb","A USB stick, up to 64 GB","It stays in the DVR afterwards. Everything on it will be erased. The recordings disk inside the DVR is kept."));
+   Add(pReady,IllustratedItem("cable","A network cable","To plug the DVR straight into this computer for a little while."));
+   remoteRequirement=Item(3,"The DVR's remote","You'll press a few buttons to put the DVR into setup mode.");Add(pReady,remoteRequirement);
+   var legacy=new Button{Text="Use Legacy Installer",AutoSize=true};legacy.Click+=(s,e)=>{SetInstallMethod(true);Go(pReady);};Add(pReady,legacy);legacySwitch=legacy;
   }
   void BuildUsb(){
    pUsb=Page("Set up a new DVR","About 30 minutes",1);pages[pUsb].Back=pReady;pages[pUsb].Next=pConnect;pages[pUsb].NextLabel="Skip, my stick is ready";
@@ -307,16 +314,18 @@ namespace PhoenixSetup {
   void BuildConnect(){
    pConnect=Page("Set up a new DVR","About 30 minutes",2);pages[pConnect].Back=pUsb;pages[pConnect].Next=pFind;pages[pConnect].NextLabel="Next";
    Add(pConnect,Heading("Connect the DVR"));
-   Add(pConnect,Lead("Do these in order."));
-   Add(pConnect,Item(1,"Turn the DVR off at the wall","Plug it into your TV with HDMI so you can see it start. The aerial can wait until the end."));
+   
+   Add(pConnect,Item(1,"Turn the DVR off at the wall","If you have a TV or monitor nearby, connect the HDMI, you can leave the aerial out for now."));
    Add(pConnect,Item(2,"Leave the Phoenix USB stick out of the DVR","Remove it if it is already plugged in. We'll ask you to insert it after the DVR has been found, so it can enter setup mode first."));
-   Add(pConnect,Item(3,"Plug the network cable from the DVR into this computer","Straight in works best. You'll move it to the router at the end. If this computer only has Wi-Fi, plug the DVR into the router this computer's Wi-Fi uses instead."));
-   Add(pConnect,Item(4,"Turn the DVR back on","Wait until the TV shows the DVR's normal welcome screen, then press Next."));
+   cableInstruction=Item(3,"Plug the network cable from the DVR into this computer","Connect it directly to this computer's Ethernet port, as shown below.");Add(pConnect,cableInstruction);
+   legacyPower=Item(4,"Turn the DVR back on","Wait until the TV shows the DVR's normal welcome screen, then press Next.");Add(pConnect,legacyPower);
+   connectArt=new PictureBox{Image=ConnectionDiagram.Create(),SizeMode=PictureBoxSizeMode.Zoom,Width=780,Height=120,TabStop=false,AccessibleName="Connect the DVR directly to the PC with Ethernet. No router."};Add(pConnect,connectArt);
+   foreach(Control row in pConnect.Controls)if(row is TableLayoutPanel){row.Padding=new Padding(10,4,14,4);row.Margin=new Padding(3,3,3,3);}
   }
   void BuildFind(){
    pFind=Page("Set up a new DVR","About 30 minutes",3);pages[pFind].Back=pConnect;
    Add(pFind,AdvHeading("Connection method"));Add(pFind,Adv(advanced));
-   var networkPanel=new FlowLayoutPanel{FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoSize=true};Add(pFind,networkPanel);
+   var networkPanel=new FlowLayoutPanel{FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoSize=true};legacyNetworkPanel=networkPanel;Add(pFind,networkPanel);
    Add(networkPanel,Heading("Put the DVR into setup mode"));
    Add(networkPanel,Lead("Point the remote at the DVR and press these buttons one after another. You have 14 seconds, so read them first."));
    Add(networkPanel,Keys());
@@ -329,7 +338,7 @@ namespace PhoenixSetup {
    npcapRow=Row(new Label{Text="This computer needs the free Npcap network helper to find the DVR.",AutoSize=true,Margin=new Padding(3,8,8,3)},npcap);Add(networkPanel,npcapRow);
    Add(networkPanel,findBox);
    Add(networkPanel,AdvHeading("Discovery"));Add(networkPanel,Adv(Row(refreshNetwork)));Add(networkPanel,Adv(directCable));Add(networkPanel,Adv(sequenceEntered));Add(networkPanel,Adv(fullSearch));
-   Add(networkPanel,Adv(Row(knownAddress,knownAddressText)));Add(networkPanel,Adv(Note("The setup address starts with 10. Setup shows it when it finds the DVR, and keeps the last one here. With a typed address there's no search, so it's the quickest way over Wi-Fi.")));
+   Add(networkPanel,Adv(Row(knownAddress,knownAddressText)));Add(networkPanel,Adv(Note("Enter the DVR's IPv4 address shown on its setup screen or found by an earlier search. Setup keeps the last address here. With a typed address there's no search, so it's the quickest way over Wi-Fi.")));
    knownAddressText.Text=LastFoundAddress()??"";knownAddressText.TextChanged+=(s,e)=>{if(knownAddressText.Focused&&knownAddressText.Text.Trim().Length>0)knownAddress.Checked=true;};
    var uart=new FlowLayoutPanel{FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoSize=true,Visible=false};Add(pFind,uart);
    Add(uart,Heading("Connect with a serial adapter"));
@@ -343,15 +352,15 @@ namespace PhoenixSetup {
    Add(pInstall,Heading("Ready to install"));
    Add(pInstall,supported);Add(pInstall,Easy(friendly));Add(pInstall,installHint);
    Add(pInstall,Note("Check the USB stick is in the rear USB port (not the front). If Setup can't find it, it asks you to fix it and then carries on."));
-   Add(pInstall,Note("The first attempt boots temporary Alpine. Once it is running, recovery keeps the connection so you can resume without booting again. Keep the DVR and cable connected. You'll be asked for a name and password before installation."));
+   Add(pInstall,Note("The first attempt boots setup environment. Once it is running, recovery keeps the connection so you can resume without booting again. Keep the DVR and cable connected. You'll be asked for a name and password before installation."));
    var terminal=new Button{Text="Connect a terminal",AutoSize=true};terminal.Click+=(s,e)=>{using(var dialog=new TerminalDialog(terminalAccess,Path.Combine(KeySession,"keys","maintenance_ed25519")))dialog.ShowDialog(this);};
    Add(pInstall,Row(install,terminal));Add(pInstall,working);Add(pInstall,liveStatus);
-   Add(pInstall,AdvHeading("Device review"));Add(pInstall,Adv(review));Add(pInstall,Adv(ignoreShas));
-   Add(pInstall,Adv(Body("Installation uses temporary Alpine. Stock eMMC is read-only. Existing Phoenix installations are protected. Prepare replacement storage separately with a compatible XFS first partition; Setup does not format it. Settings and passwords follow firmware and disk checks.")));
+   Add(pInstall,AdvHeading("Device review"));Add(pInstall,Adv(review));
+   Add(pInstall,Adv(Body("Installation uses setup environment. Stock eMMC is read-only. Existing Phoenix installations are protected. Prepare replacement storage separately with a compatible XFS first partition; Setup does not format it. Settings and passwords follow firmware and disk checks.")));
   }
   void BuildDone(){
    pDone=Page("Set up a new DVR","Finished",5);pages[pDone].NextLabel="Finish";
-   Add(pDone,Heading("Phoenix is installed"));
+   Add(pDone,Heading("Phoenix is installed"));Add(pDone,new SetupArt("done",780,90));
    var steps=new FlowLayoutPanel{FlowDirection=FlowDirection.TopDown,AutoSize=true,WrapContents=false};
    steps.Controls.Add(Lead("A few last things and you're watching TV."));
    steps.Controls.Add(Item(1,"Leave the USB stick in the DVR","It's the key that starts Phoenix. If you take it out, the DVR goes back to its old software."));
@@ -398,8 +407,8 @@ namespace PhoenixSetup {
    var bootup=new ChoiceCard("","Change bootup","Make the DVR's stick start the recovery environment, or Phoenix again. Plug the stick into this PC.",false);
    newStick.Click+=(s,e)=>OpenStick(true);bootup.Click+=(s,e)=>OpenStick(false);
    var more=Row(newStick,bootup);more.Margin=new Padding(0,0,0,10);pHelp.Controls.Add(more);
-   Add(pHelp,AdvHeading("Temporary Alpine recovery"));
-   Add(pHelp,Adv(Body("Already booted into temporary Alpine? Keep the DVR powered on and the direct cable connected. Reopen your saved session below; do not repeat the remote sequence. Uses the Ethernet port selected on the Find DVR page.")));
+   Add(pHelp,AdvHeading("Setup environment recovery"));
+   Add(pHelp,Adv(Body("Already booted into setup environment? Keep the DVR powered on and the direct cable connected. Reopen your saved session below; do not repeat the remote sequence. Uses the Ethernet port selected on the Find DVR page.")));
    Add(pHelp,Adv(Row(reconnectAlpine,restoreAlpineSsh)));
    reconnectAlpine.Click+=(s,e)=>ReconnectAlpine(false);restoreAlpineSsh.Click+=(s,e)=>RestoreAlpineSsh();
   }
@@ -407,7 +416,7 @@ namespace PhoenixSetup {
   // ---------- navigation and view ----------
   void Go(FlowLayoutPanel page){
    if(page==null)return;current=page;foreach(var p in pages.Keys)p.Visible=p==page;page.AutoScrollPosition=new Point(0,0);
-   var info=pages[page];header.Title.Text=info.Title;header.Subtitle.Text=info.Subtitle;stepBar.Visible=info.Step>=0;stepBar.Set(SetupSteps,info.Step);
+   var info=pages[page];header.Title.Text=info.Title;header.Subtitle.Text=info.Subtitle;stepBar.Visible=info.Step>=0;stepBar.Set(legacyInstall?SetupSteps:new[]{"Get ready","USB stick","Connect","Install","Done"},legacyInstall?info.Step:(page==pAuto?3:page==pDone?4:Math.Min(info.Step,3)));
    if(page==pDone)doneSteps.Visible=!finalCapture;
    if(page==pUsb&&!busy)RefreshDisks();
    UpdateNav();
@@ -421,9 +430,10 @@ namespace PhoenixSetup {
    bool adv=advView.Checked;
    foreach(var c in advancedOnly)c.Visible=adv;foreach(var c in simpleOnly)c.Visible=!adv;
    if(!adv&&advanced.Checked&&!busy)advanced.Checked=false;
-   adapterRow.Visible=adv||ethernetAdapters.Items.Count>1;
+   adapterRow.Visible=!legacyInstall||adv||ethernetAdapters.Items.Count>1;
    npcapRow.Visible=adv||(!demo&&!NpcapDiscovery.Installed);
-   logPanel.Visible=adv;
+   if(automaticFlow!=null)automaticFlow.ShowEmbeddedLog(adv);
+   logPanel.Visible=adv&&!automaticActive;
    if(updater!=null)updater.SetSimple(!adv);
    if(!adv&&current==pUtil)Go(pHome);
   }
@@ -473,16 +483,16 @@ namespace PhoenixSetup {
    if(access!=null&&access.Valid){
     string key=Path.Combine(KeySession,"keys","maintenance_ed25519");
     File.WriteAllText(Path.Combine(session,"recovery-connection.txt"),access.Instructions(key));
-    if(ethernet!=null)ethernet.SaveRecoverySession(new ExistingInstallationException("Temporary Alpine terminal access"){Access=access},KeySession,session);
+    if(ethernet!=null)ethernet.SaveRecoverySession(new ExistingInstallationException("Setup environment terminal access"){Access=access},KeySession,session);
     Append("SSH is ready. Choose Connect a terminal for its PowerShell command and host fingerprint.\r\n");
-   }else Append("Temporary Alpine SSH could not start: "+(access==null?"No access details":access.error)+"\r\n");
+   }else Append("Setup environment SSH could not start: "+(access==null?"No access details":access.error)+"\r\n");
   }
   string StorageConfiguration(Dictionary<string,object> evt){string value=null;UI(()=>{using(var dialog=new StorageDialog(evt))if(dialog.ShowDialog(this)==DialogResult.OK)value=dialog.Result;});return value??Json.Write(new{request_id=Convert.ToString(evt["request_id"]),cancel=true});}
   bool WaitAtReady(Dictionary<string,object> evt,string message){
    bool restartable=evt.ContainsKey("restartable")&&Convert.ToBoolean(evt["restartable"]);var decision=new TaskCompletionSource<bool>();
-   UI(()=>{readyDecision=decision;Go(pInstall);header.Title.Text=restartable?"Ready to install":"Setup paused";friendly.Text="Temporary Alpine is still connected";review.Text=message;installHint.Text=message;installHint.Visible=true;install.Enabled=restartable;install.Text="Install Phoenix";working.Visible=false;Status(restartable?"Ready to install. Correct the problem, then click Install Phoenix.":"Paused for recovery. The connection remains active until you choose Stop.");pInstall.PerformLayout();if(restartable)pInstall.ScrollControlIntoView(install);});
+   UI(()=>{readyDecision=decision;Go(pInstall);header.Title.Text=restartable?"Ready to install":"Setup paused";friendly.Text="Setup environment is still connected";review.Text=message;installHint.Text=message;installHint.Visible=true;install.Enabled=restartable;install.Text="Install Phoenix";working.Visible=false;Status(restartable?"Ready to install. Correct the problem, then click Install Phoenix.":"Paused for recovery. The connection remains active until you choose Stop.");pInstall.PerformLayout();if(restartable)pInstall.ScrollControlIntoView(install);});
    try{using(cancellation.Token.Register(()=>decision.TrySetCanceled()))return decision.Task.GetAwaiter().GetResult();}
-   finally{UI(()=>{if(readyDecision==decision)readyDecision=null;install.Enabled=false;working.Visible=true;header.Title.Text=pages[pInstall].Title;friendly.Text=FriendlyReview;installHint.Text="Temporary Alpine is connected. Storage and installation details will be checked again.";});}
+   finally{UI(()=>{if(readyDecision==decision)readyDecision=null;install.Enabled=false;working.Visible=true;header.Title.Text=pages[pInstall].Title;friendly.Text=FriendlyReview;installHint.Text="Setup environment is connected. Storage and installation details will be checked again.";});}
   }
   bool RetryCheckpoint(Dictionary<string,object> evt){
    bool retry=false;string message=Convert.ToString(evt["message"]);Status(Convert.ToString(evt["code"])=="usb-missing"?"Waiting for the USB stick in the DVR's rear USB port":"Waiting for you to fix: "+Convert.ToString(evt["code"]));Append(message+"\r\n");
@@ -517,9 +527,9 @@ namespace PhoenixSetup {
   public void PreviewAdvanced(bool value){advView.Checked=value;ApplyView();}
   public bool Preview(string name){
    switch(name){
-    case "home":Go(pHome);return true;case "ready":Go(pReady);return true;case "usb":Go(pUsb);return true;case "connect":Go(pConnect);return true;
-    case "ethernet":case "find":Go(pFind);return true;case "uart":advView.Checked=true;ApplyView();advanced.Checked=true;Go(pFind);return true;
-    case "install":device=new DeviceReview{Identity="BCM97252SSV / M616T",Kernel="0",Rootfs="0",StartupAbsent=true};supported.Visible=true;friendly.Text=FriendlyReview;review.Text="Demo supported factory device. Selected kernel 0, root 0.";install.Enabled=true;Go(pInstall);return true;
+    case "legacy-ready":SetInstallMethod(true);Go(pReady);return true;case "automatic":ShowAutomaticPreview();return true;case "home":Go(pHome);return true;case "ready":Go(pReady);return true;case "usb":Go(pUsb);return true;case "connect":Go(pConnect);return true;
+    case "ethernet":case "find":SetInstallMethod(true);Go(pFind);return true;case "uart":advView.Checked=true;ApplyView();advanced.Checked=true;Go(pFind);return true;
+    case "install":device=new DeviceReview{Identity=DeviceReview.RequiredBoard+" / DVR",Kernel="0",Rootfs="0",StartupAbsent=true};supported.Visible=true;friendly.Text=FriendlyReview;review.Text="Demo supported factory device. Selected kernel 0, root 0.";install.Enabled=true;Go(pInstall);return true;
     case "done":ShowAccess(new Dictionary<string,object>{{"hostname","phoenix"},{"network",new Dictionary<string,object>{{"ethernet",new Dictionary<string,object>{{"mode","static"},{"address","192.168.1.50"}}}}}});Go(pDone);return true;
     case "done-dhcp":ShowAccess(new Dictionary<string,object>{{"hostname","phoenix"}});Go(pDone);return true;
     case "stick-new":OpenStick(true);return true;case "stick-boot":OpenStick(false);return true;case "utilities":advView.Checked=true;ApplyView();Go(pUtil);return true;case "update":Go(pUpdate);return true;case "help":Go(pHelp);return true;
@@ -530,7 +540,7 @@ namespace PhoenixSetup {
   void UI(Action action){if(IsDisposed)return;if(InvokeRequired)Invoke(action);else action();}
   void Append(string text){UI(()=>{log.AppendText(text);log.SelectionStart=log.TextLength;log.ScrollToCaret();});}
   void Status(string text){UI(()=>{status.Text=text;if(busy)liveStatus.Text=text;});}
-  async void Run(Func<CancellationToken,Task> operation,bool useFactoryConnection=false){if(busy)return;if(recoveryLink!=null){Status("Release the recovery connection on the Find DVR page (Advanced view) before starting another operation.");return;}if(utilityFactory!=null&&!useFactoryConnection){Status("Release factory access in Utilities before starting another operation.");return;}if(discovery!=null)discovery.Cancel();busy=true;cancellation=new CancellationTokenSource();reconnectAlpine.Enabled=restoreAlpineSsh.Enabled=prepare.Enabled=verify.Enabled=capture.Enabled=install.Enabled=commit.Enabled=findBox.Enabled=advanced.Enabled=ethernetAdapters.Enabled=false;SetUtilityBusy(true);cancel.Enabled=true;ignoreShas.Enabled=false;working.Visible=true;liveStatus.Text="";UpdateNav();
+  async void Run(Func<CancellationToken,Task> operation,bool useFactoryConnection=false){if(busy)return;if(recoveryLink!=null){Status("Release the recovery connection on the Find DVR page (Advanced view) before starting another operation.");return;}if(utilityFactory!=null&&!useFactoryConnection){Status("Release factory access in Utilities before starting another operation.");return;}if(discovery!=null)discovery.Cancel();busy=true;cancellation=new CancellationTokenSource();reconnectAlpine.Enabled=restoreAlpineSsh.Enabled=prepare.Enabled=verify.Enabled=capture.Enabled=install.Enabled=commit.Enabled=findBox.Enabled=advanced.Enabled=ethernetAdapters.Enabled=false;SetUtilityBusy(true);cancel.Enabled=true;working.Visible=true;liveStatus.Text="";UpdateNav();
    if(updater!=null)updater.SetBusy(true);
    try{await operation(cancellation.Token);}
    catch(OperationCanceledException){ReleaseUtilityFactory();if(link!=null){link.Dispose();link=null;}if(ethernet!=null){ethernet.Dispose();ethernet=null;}Status("Stopped. Check the current device state before retrying.");}
@@ -542,7 +552,7 @@ namespace PhoenixSetup {
     Append("ERROR: "+e.Message+"\r\n");File.AppendAllText(Path.Combine(session,"events.log"),DateTime.UtcNow.ToString("o")+" ERROR "+e.GetType().Name+": "+e.Message+Environment.NewLine);
     if(existing!=null)ShowExistingAccess(existing);else Status("Stopped \u2014 "+e.Message);
     MessageBox.Show(this,e.Message+(existing!=null?"\n\nNothing on the DVR was changed. Connection details are shown on the Find DVR page.":"")+"\n\nSetup logs: "+session,existing!=null?"This DVR already has Phoenix":"Phoenix Setup stopped",MessageBoxButtons.OK,existing!=null?MessageBoxIcon.Information:MessageBoxIcon.Error);
-   }finally{busy=false;cancel.Enabled=false;working.Visible=false;liveStatus.Text="";ignoreShas.Enabled=!finalCapture;reconnectAlpine.Enabled=restoreAlpineSsh.Enabled=prepare.Enabled=findBox.Enabled=advanced.Enabled=ethernetAdapters.Enabled=true;verify.Enabled=capture.Enabled=link==null;install.Enabled=device!=null&&(link!=null||ethernet!=null)&&!finalCapture;commit.Enabled=finalCapture;SetUtilityBusy(false);if(updater!=null)updater.SetBusy(false);UpdateNav();}
+   }finally{busy=false;cancel.Enabled=false;working.Visible=false;liveStatus.Text="";reconnectAlpine.Enabled=restoreAlpineSsh.Enabled=prepare.Enabled=findBox.Enabled=advanced.Enabled=ethernetAdapters.Enabled=true;verify.Enabled=capture.Enabled=link==null;install.Enabled=device!=null&&(link!=null||ethernet!=null)&&!finalCapture;commit.Enabled=finalCapture;SetUtilityBusy(false);if(updater!=null)updater.SetBusy(false);UpdateNav();}
   }
   public bool DiscoveryActive {get{return refreshing;}}
   public void CancelDiscovery(){if(discovery!=null)discovery.Cancel();}
@@ -577,7 +587,7 @@ namespace PhoenixSetup {
     string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Phoenix","SetupLogs"),latest=null;
     if(!Directory.Exists(root))return null;
     foreach(string folder in Directory.GetDirectories(root))foreach(string search in Directory.GetDirectories(folder,"ethernet-discovery-*")){string path=Path.Combine(search,"discovery.json");if(File.Exists(path)&&(latest==null||File.GetLastWriteTimeUtc(path)>File.GetLastWriteTimeUtc(latest)))latest=path;}
-    if(latest==null)return null;var box=Json.Read<DiscoveredBox>(File.ReadAllText(latest));FactoryAddress.Parse(box.Address);return box.Address;
+    if(latest==null)return null;var box=Json.Read<DiscoveredBox>(File.ReadAllText(latest));SetupAddress.Parse(box.Address);return box.Address;
    }catch(Exception){return null;}
   }
   static string LatestSaved(string filename){
@@ -619,7 +629,7 @@ namespace PhoenixSetup {
     terminalAccess=saved.Failure.Access;
     if(ethernet!=null)ethernet.Dispose();ethernet=new EthernetInstallLink(adapter,new DiscoveredBox{Address=saved.Failure.Access.address},Path.Combine(session,"ssh-restored"),Status,token);
     await Task.Run(()=>ethernet.RestoreRecovery(saved));ethernet.RetainRecoveryAddress();recoveryLink=ethernet;ethernet=null;ShowExistingAccess(saved.Failure);
-    Status("Temporary Alpine SSH connection restored. Use the original maintenance key shown on the Find DVR page.");
+    Status("Setup environment SSH connection restored. Use the original maintenance key shown on the Find DVR page.");
    });
   }
   void FindEthernet(){
@@ -627,20 +637,20 @@ namespace PhoenixSetup {
    keySession=null;maintenancePublicKey=null;
    if(!directCable.Checked||!sequenceEntered.Checked){Status("Confirm the network connection and remote-sequence reboot first.");return;}
    var adapter=ethernetAdapters.SelectedItem as EthernetAdapter;if(adapter==null){Status("This computer has no network connection that Setup can use. Plug the cable in, then press Find again.");return;}
-   if(demo){device=new DeviceReview{Identity="BCM97252SSV / M616T",Kernel="0",Rootfs="0",StartupAbsent=true};supported.Visible=installHint.Visible=true;friendly.Text=FriendlyReview;review.Text="Demo supported factory device found. No device was changed.";Go(pInstall);install.Enabled=true;return;}
-   bool full=fullSearch.Checked;uint typed=0;
-   if(knownAddress.Checked&&!Simple){try{typed=FactoryAddress.Parse(knownAddressText.Text);}catch(FormatException error){Status(error.Message);knownAddressText.Focus();return;}}
+   if(demo){device=new DeviceReview{Identity=DeviceReview.RequiredBoard+" / DVR",Kernel="0",Rootfs="0",StartupAbsent=true};supported.Visible=installHint.Visible=true;friendly.Text=FriendlyReview;review.Text="Demo supported factory device found. No device was changed.";Go(pInstall);install.Enabled=true;return;}
+   bool full=fullSearch.Checked;uint? typed=null;
+   if(knownAddress.Checked&&!Simple){try{typed=SetupAddress.Parse(knownAddressText.Text);}catch(FormatException error){Status(error.Message);knownAddressText.Focus();return;}}
    Run(async token=>{
     device=null;supported.Visible=installHint.Visible=false;review.Text=friendly.Text="";if(ethernet!=null){ethernet.Dispose();ethernet=null;}
     if(adapter.Wireless)Append("Searching over Wi-Fi ("+adapter.Name+"). This works only when the DVR is plugged into the same router, not a guest network.\r\n");
     string folder=Path.Combine(session,"ethernet-discovery-"+DateTime.Now.ToString("HHmmss-fff"));
     var found=await Task.Run(()=>{
-     if(typed!=0){using(var probe=new NpcapDiscovery(adapter))return probe.Probe(adapter,typed,token,Status,folder);}
+     if(typed.HasValue){using(var probe=new NpcapDiscovery(adapter))return probe.Probe(adapter,typed.Value,token,Status,folder);}
      Status(full?"Preparing full-range discovery":adapter.Wireless?"Looking for your DVR over Wi-Fi. This can take about 10 minutes\u2026":"Looking for your DVR\u2026");var candidates=full?new List<uint>():FactoryCandidates.Generate(token);using(var search=new NpcapDiscovery(adapter))return search.Search(adapter,candidates,full,token,Status,folder);});
     knownAddressText.Text=found.Address;Append("DVR setup address: "+found.Address+"\r\n");
     Status("Found the DVR at "+found.Address+". Checking it\u2026");
     ethernet=new EthernetInstallLink(adapter,found,Path.Combine(session,"ethernet-device"),Status,token);device=await Task.Run(()=>ethernet.Inspect());
-    supported.Visible=installHint.Visible=true;friendly.Text=FriendlyReview;review.Text="Supported M616T factory device at "+found.Address+". Selected kernel "+device.Kernel+", root "+device.Rootfs+".\nThe original boot environment is saved in your installation logs. No HDD files have been changed.\nInstallation will preserve these slots, verify RUNLEVEL=1 for stock fallback, configure USB boot and review the HDD before asking for passwords.";PromptInstallerUsb();Go(pInstall);Status("Your DVR checked out. Press Install Phoenix when you're ready.");
+    supported.Visible=installHint.Visible=true;friendly.Text=FriendlyReview;review.Text="Supported DVR at "+found.Address+". Selected kernel "+device.Kernel+", root "+device.Rootfs+".\nThe original boot environment is saved in your installation logs. No HDD files have been changed.\nInstallation will preserve these slots, verify RUNLEVEL=1 for stock fallback, configure USB boot and review the HDD before asking for passwords.";PromptInstallerUsb();Go(pInstall);Status("Your DVR checked out. Press Install Phoenix when you're ready.");
    });
   }
   string EthernetConfiguration(Dictionary<string,object> evt,CancellationToken token){
@@ -654,11 +664,10 @@ namespace PhoenixSetup {
    if(device==null||!device.Compatible)return;
    if(demo){finish.Text="Demo Ethernet installation complete. No device was changed.";ShowCompletion();return;}
    if(ethernet==null){Status("Find and verify the device first.");return;}
-   if(MessageBox.Show(this,"Install Phoenix on this DVR now?\n\nThe first attempt boots temporary Alpine from the USB stick. Storage is reviewed before installation. The storage drive must already have a compatible XFS first partition; Setup does not partition or format it.","Install Phoenix",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
-   bool ignore=ignoreShas.Checked;if(ignore&&MessageBox.Show(this,"Ignore known SHA mismatches in the target firmware? Incompatible target files may fail to boot. Installer payload and copy verification remain enforced.","Proceed at your own risk",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+   if(MessageBox.Show(this,"Install Phoenix on this DVR now?\n\nThe first attempt boots setup environment from the USB stick. Storage is reviewed before installation. The storage drive must already have a compatible XFS first partition; Setup does not partition or format it.","Install Phoenix",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
    string payload=bundle.Text;
    Run(async token=>{
-    ethernet.SetCancellation(token);await Task.Run(()=>ethernet.Install(payload,evt=>EthernetConfiguration(evt,token),evt=>{CaptureTerminalAccess(evt);string kind=Convert.ToString(evt["event"]);string message=evt.ContainsKey("message")?Convert.ToString(evt["message"]):kind;Status(message);Append(message+"\r\n");if(kind=="complete")File.WriteAllText(Path.Combine(session,"installation-receipt.json"),Json.Write(evt));},ignore,()=>RecoveryPublicKey(token),RetryCheckpoint));
+    ethernet.SetCancellation(token);await Task.Run(()=>ethernet.Install(payload,evt=>EthernetConfiguration(evt,token),evt=>{CaptureTerminalAccess(evt);string kind=Convert.ToString(evt["event"]);string message=evt.ContainsKey("message")?Convert.ToString(evt["message"]):kind;Status(message);Append(message+"\r\n");if(kind=="complete")File.WriteAllText(Path.Combine(session,"installation-receipt.json"),Json.Write(evt));},true,()=>RecoveryPublicKey(token),RetryCheckpoint));
     ethernet.Dispose();ethernet=null;finalCapture=false;commit.Visible=finalOff.Visible=false;ShowCompletion();
    });
   }
@@ -666,7 +675,7 @@ namespace PhoenixSetup {
   void Prepare(){
    var disk=disks.SelectedItem as UsbDisk;if(disk==null){Status("Plug in a USB stick and choose it from the list.");return;}if(demo){usbReady=true;Go(pConnect);Status("Demo USB preparation complete.");return;}
    bool format=erase.Checked;if(format&&MessageBox.Show(this,"Erase everything on "+disk+"?\n\nCheck this is the right stick. Everything on it will be deleted.","Erase USB stick",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
-   string path=bundle.Text;Run(async token=>{await Task.Run(()=>Usb.Prepare(disk,path,format,token,Status));usbReady=true;Go(pConnect);Status("The USB stick is ready. Unplug it from this computer.");});
+   string path=bundle.Text;Run(async token=>{await Task.Run(()=>{if(!legacyInstall)LearningRelease.RequireBuild44(path);Usb.Prepare(disk,path,format,token,Status);});usbReady=true;Go(pConnect);Status("The USB stick is ready. Unplug it from this computer.");});
   }
   void Verify(){if(ports.SelectedItem==null){Status("Select the UART COM port.");return;}if(demo){Status("Demo adapter verified; board communication awaits boot output.");return;}string name=Convert.ToString(ports.SelectedItem);Run(async token=>{await Task.Run(()=>{using(var p=new SerialPort(name,115200,Parity.None,8,StopBits.One){DtrEnable=false,RtsEnable=false,Handshake=Handshake.None})p.Open();});Status("Adapter opens at 115200 8N1. Board communication is not yet confirmed.");});}
   void CaptureDevice(bool final){
@@ -674,13 +683,13 @@ namespace PhoenixSetup {
    if(!(final?finalOff:off).Checked){Status(final?"Power off the DVR, then check the powered-off box on this page.":"Power off the DVR, then select the powered-off checkbox.");return;}if(ports.SelectedItem==null){Status("Select a COM port.");return;}
    (final?finalOff:off).Checked=false;
    if(demo&&final){finalCapture=false;finalOff.Checked=false;commit.Enabled=false;ShowCompletion();return;}
-   if(demo){device=new DeviceReview{Identity="BCM97252SSV / M616T",Kernel="0",Rootfs="0",StartupAbsent=true};supported.Visible=installHint.Visible=true;friendly.Text=FriendlyReview;review.Text="Demo M616T; STARTUP absent. Original environment saved before writes.";Go(pInstall);install.Enabled=true;Status("Demo BOLT capture complete.");return;}
+   if(demo){device=new DeviceReview{Identity=DeviceReview.RequiredBoard+" / DVR",Kernel="0",Rootfs="0",StartupAbsent=true};supported.Visible=installHint.Visible=true;friendly.Text=FriendlyReview;review.Text="Demo DVR; STARTUP absent. Original environment saved before writes.";Go(pInstall);install.Enabled=true;Status("Demo BOLT capture complete.");return;}
    string port=Convert.ToString(ports.SelectedItem);Status("Listening on "+port+". Power on the DVR now.");
    Run(async token=>{
     if(link!=null){link.Dispose();link=null;}link=new SerialLink(port,Append,Path.Combine(session,(final?"bolt-final-":"bolt-initial-")+DateTime.Now.ToString("HHmmss-fff")),token);var found=await Task.Run(()=>link.CaptureAndInspect());
-    if(!found.Compatible)throw new IOException("Unsupported board, memory or firmware selection. BCM97252SSV with kernel/root slots 0 or 1 and the expected memory layout is required.");
+    if(!found.Compatible)throw new IOException("Unsupported board, memory or firmware selection. BCM9725 with kernel/root slots 0 or 1 and the expected memory layout is required.");
     if(final){if(MessageBox.Show(this,"Installation completed. Change persistent STARTUP to the Phoenix USB/HDD boot route?\nOriginal value: "+(device.StartupAbsent?"<absent>":device.Startup),"Enable Phoenix boot",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;await Task.Run(()=>link.CommitStartup(device));link.Dispose();link=null;finalCapture=false;finalOff.Checked=false;ShowCompletion();}
-    else {device=found;if(!File.Exists(Path.Combine(session,"original-device.json")))File.WriteAllText(Path.Combine(session,"original-device.json"),Json.Write(device));supported.Visible=installHint.Visible=true;friendly.Text=FriendlyReview;review.Text="BCM97252SSV / M616T; selected kernel "+device.Kernel+", root "+device.Rootfs+".\nSTARTUP: "+(device.StartupAbsent?"<absent>":device.Startup)+"\nThe original values are backed up. Firmware slots are preserved; installation verifies RUNLEVEL=1 for stock fallback. STARTUP remains unchanged until the final step.";PromptInstallerUsb();Go(pInstall);Status("BOLT captured and device reviewed.");}
+    else {device=found;if(!File.Exists(Path.Combine(session,"original-device.json")))File.WriteAllText(Path.Combine(session,"original-device.json"),Json.Write(device));supported.Visible=installHint.Visible=true;friendly.Text=FriendlyReview;review.Text="Supported DVR; selected kernel "+device.Kernel+", root "+device.Rootfs+".\nSTARTUP: "+(device.StartupAbsent?"<absent>":device.Startup)+"\nThe original values are backed up. Firmware slots are preserved; installation verifies RUNLEVEL=1 for stock fallback. STARTUP remains unchanged until the final step.";PromptInstallerUsb();Go(pInstall);Status("BOLT captured and device reviewed.");}
    });
   }
   void PromptInstallerUsb(){MessageBox.Show(this,"Your DVR has been found and verified.\n\nNow insert the prepared Phoenix USB stick into the rear USB port (on the back, not the front). Keep the DVR powered on and wait about 15 seconds.\n\nClick OK when the stick is inserted, then choose Install Phoenix.","DVR found \u2014 insert the USB stick now",MessageBoxButtons.OK,MessageBoxIcon.Information);}
@@ -726,7 +735,7 @@ namespace PhoenixSetup {
    Add(pStick,stickCreatePanel);Add(stickCreatePanel,stickErase);Add(stickCreatePanel,stickCreate);
    Add(stickCreatePanel,Body("Formatting needs Phoenix Setup to run as administrator. The new stick gets everything a prepared stick has, plus your DVR's boot file, so it starts Phoenix straight away."));
    Add(pStick,stickBootPanel);
-   Add(stickBootPanel,Item(1,"Boot the recovery environment","Starts the temporary Alpine environment instead of Phoenix, to look into a Phoenix that won't start. Your recordings and settings are not touched."));
+   Add(stickBootPanel,Item(1,"Boot the recovery environment","Starts the setup environment environment instead of Phoenix, to look into a Phoenix that won't start. Your recordings and settings are not touched."));
    Add(stickBootPanel,Item(2,"Boot Phoenix (normal)","Puts back the normal Phoenix boot file."));
    Add(stickBootPanel,Row(stickRecovery,stickPhoenix));
    Add(stickBootPanel,Body("Then safely eject the stick, put it back in the DVR's rear USB port and switch the DVR on."));
@@ -760,8 +769,6 @@ namespace PhoenixSetup {
   }
   void Install(){if(readyDecision!=null){readyDecision.TrySetResult(true);return;}if(EthernetMode){InstallEthernet();return;}if(device==null||!device.Compatible)return;if(!usbReady&&MessageBox.Show(this,"Use an already prepared Phoenix USB key?","USB readiness",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;if(demo){finalCapture=true;finalOff.Checked=false;commit.Enabled=true;finish.Text="Demo installation complete. Power off the DVR, check the box below, then enable Phoenix boot.";Go(pDone);Status("Demo only; no device was modified.");return;}
    if(MessageBox.Show(this,"Boot the temporary installer using kernel "+device.Kernel+", root "+device.Rootfs+"? RUNLEVEL will be set to 1 for stock fallback. The HDD is reviewed before installation, and STARTUP remains unchanged until the final step.","Begin installation",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
-   bool allowMismatch=ignoreShas.Checked;
-   if(allowMismatch&&MessageBox.Show(this,"Ignore known SHA mismatches in firmware already on the target? Incompatible libraries or binaries may fail to boot. Installer payload checksums and copy readback stay enforced.","Proceed at your own risk",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
    Run(async token=>{await Task.Run(()=>{link.SetCancellation(token);link.BootInstaller(device);link.MonitorInstaller(evt=>{
     if(Convert.ToString(evt["event"])=="need-storage")return StorageConfiguration(evt);
     string result=null;UI(()=>{string target=Convert.ToString(evt["disk_model"])+"; "+Convert.ToString(evt["free_gib"])+" GiB free. Existing HDD files are retained.";using(var dialog=new ConfigDialog(target,false))if(dialog.ShowDialog(this)==DialogResult.OK)result=dialog.Result;});
@@ -769,7 +776,7 @@ namespace PhoenixSetup {
     token.ThrowIfCancellationRequested();
     if(maintenancePublicKey==null){Status("Creating the device maintenance key");maintenancePublicKey=MaintenanceKeys.ReuseOrGenerate(KeySession,token);Append("Maintenance key saved in: "+Path.Combine(KeySession,"keys")+"\r\n");}
     var config=Json.Read<Dictionary<string,object>>(result);config["authorized_key"]=maintenancePublicKey;return Json.Write(config);
-   },evt=>{CaptureTerminalAccess(evt);string kind=Convert.ToString(evt["event"]),message=evt.ContainsKey("message")?Convert.ToString(evt["message"]):kind;Status(message);Append(message+"\r\n");if(kind=="complete")File.WriteAllText(Path.Combine(session,"installation-receipt.json"),Json.Write(evt));},allowMismatch,()=>RecoveryPublicKey(token),device,RetryCheckpoint);});
+   },evt=>{CaptureTerminalAccess(evt);string kind=Convert.ToString(evt["event"]),message=evt.ContainsKey("message")?Convert.ToString(evt["message"]):kind;Status(message);Append(message+"\r\n");if(kind=="complete")File.WriteAllText(Path.Combine(session,"installation-receipt.json"),Json.Write(evt));},true,()=>RecoveryPublicKey(token),device,RetryCheckpoint);});
     link.Dispose();link=null;off.Checked=false;finalOff.Checked=false;finalCapture=true;finish.Text="Installation verified and the HDD unmounted. Power off the DVR, check the box below, then click Enable Phoenix boot and power on when prompted.";Go(pDone);Status("Installation complete. Recapture BOLT to enable Phoenix boot.");});
   }
  }
@@ -805,7 +812,24 @@ namespace PhoenixSetup {
    if(!demo&&!new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent()).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator)){
     MessageBox.Show("Phoenix Setup needs administrator permission to prepare the USB stick and talk to the DVR over the network cable. Open it again and choose Yes when Windows asks.","Phoenix Setup",MessageBoxButtons.OK,MessageBoxIcon.Information);return 1;
    }
+   bool learningScreenshot=args.Length==2&&args[0].StartsWith("--screenshot-learning");
+#if FACTORY_TEST || LEGACY_SETUP
+   bool useLearning=Array.IndexOf(args,"--learning")>=0;
+#else
+   bool useLearning=Array.IndexOf(args,"--learning")>=0||Array.IndexOf(args,"--manual-network")>=0;
+#endif
+   if(learningScreenshot||(!demo&&!screenshot&&useLearning)){
+    bool created;using(var guard=new Mutex(true,"Local\\Phoenix.LearningSetup.v1",out created)){
+     if(!created){MessageBox.Show("Phoenix Setup is already running. Use its existing window.");return 1;}
+     using(var form=new LearningSetupForm(learningScreenshot,Array.IndexOf(args,"--manual-network")>=0)){
+      if(learningScreenshot){int step=args[0].EndsWith("-connect")?1:args[0].EndsWith("-review")?2:args[0].EndsWith("-usb")?3:args[0].EndsWith("-install")?4:args[0].EndsWith("-done")?5:0;form.PreviewStage(step);form.ShowInTaskbar=false;form.StartPosition=FormStartPosition.Manual;form.Location=new Point(-4000,-4000);form.Show();Application.DoEvents();using(var image=new Bitmap(form.Width,form.Height)){form.DrawToBitmap(image,new Rectangle(0,0,image.Width,image.Height));image.Save(args[1]);}return 0;}
+      if(Array.IndexOf(args,"--reuse-usb")>=0)form.SetPage(1);
+      Application.Run(form);return 0;
+     }
+    }
+   }
    using(var f=new MainForm(demo)){
+    if(Array.IndexOf(args,"--legacy")>=0)f.UseLegacyInstaller();
     if(screenshot){
      f.ShowInTaskbar=false;f.StartPosition=FormStartPosition.Manual;f.Location=new Point(-4000,-4000);f.CreateControl();f.Show();
      string page=args[0]=="--screenshot"?"home":args[0].Substring("--screenshot-".Length);

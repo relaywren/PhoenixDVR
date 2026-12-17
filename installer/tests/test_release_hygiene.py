@@ -18,6 +18,16 @@ def elf(debug=False):
  return bytes(b)
 
 class HygieneTests(unittest.TestCase):
+ def test_prohibited_names_in_readme_nested_payload_and_wide_executable_fail(self):
+  for term in audit.NAMING_TERMS:
+   with tempfile.TemporaryDirectory() as d:
+    path=Path(d)/'README.md';path.write_bytes(b'DVR '+term+b' software')
+    self.assertFalse(audit.verify([path])['passed'])
+    exe=Path(d)/'setup.exe';exe.write_bytes(pe()+term.decode().encode('utf-16-le'))
+    self.assertFalse(audit.verify([exe])['passed'])
+    nested=Path(d)/'installer.zip'
+    with zipfile.ZipFile(nested,'w') as z:z.writestr('instructions.md',term)
+    self.assertFalse(audit.verify([nested])['passed'])
  def test_pe_release_and_debug_directory(self):
   self.assertEqual(audit.inspect_binary(pe(),'release.exe'),[])
   self.assertIn('PE debug directory',audit.inspect_binary(pe(True),'debug.exe'))

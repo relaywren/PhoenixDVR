@@ -171,6 +171,18 @@ int main(void) {
     wait_idle();
     assert(atomic_load(&opened)==4&&atomic_load(&closed)==4);
 
+    int background=request_path("/buffer/191625000/4661");expect_http(background,"200 OK");
+    wait_streaming(3);
+    pthread_mutex_lock(&mu);assert(slots[3].live==2);pthread_mutex_unlock(&mu);
+    assert(atomic_load(&live_want)==0);
+    busy=request_path("/decode/on");close(busy);
+    assert(atomic_load(&live_want)==1);  /* Reattach to the retained buffer. */
+    close(background);wait_idle();
+    background=request_path("/buffer/610166000/4660/8");expect_http(background,"200 OK");
+    wait_streaming(3);assert(atomic_load(&live_want)==0);
+    close(background);wait_idle();
+    puts("PASS background buffer on reserved tuner, decoding off, reattach and bandwidth");
+
     int fd=request_path("/lock/191625000/7");expect_http(fd,"\"locked\":1");close(fd);wait_idle();
     atomic_store(&locked_value,0);
     fd=request_path("/lock/205500000");expect_http(fd,"\"locked\":0");close(fd);wait_idle();

@@ -13,18 +13,20 @@ namespace PhoenixSetup {
  }
  public static class SelfTests {
   static int passed;static List<string> failures=new List<string>();
-  static void Test(string name,Action test){try{test();passed++;}catch(Exception e){failures.Add(name+": "+e.Message);}}
+  static void Test(string name,Action test){File.AppendAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"self-test-progress.log"),name+Environment.NewLine);try{test();passed++;}catch(Exception e){failures.Add(name+": "+e.Message);}}
   static void Assert(bool value){if(!value)throw new Exception("Assertion failed");}
   static void Reject(Action action){try{action();}catch(InvalidDataException){return;}catch(IOException){return;}throw new Exception("Unsafe operation was accepted");}
   public static int Run(){
+   StockBootTests.Run(Test,Assert);
+   UnifiedSetupTests.Run(Test,Assert);
    Test("Storage requires a prepared offered drive and refuses erase requests",()=>{var evt=Json.Read<Dictionary<string,object>>("{\"protocol_version\":1,\"request_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"disks\":[{\"device\":\"/dev/sdb\",\"model\":\"External\",\"transport\":\"usb\",\"sectors\":134217728,\"xfs\":true}]}");Assert(StorageProtocol.Reply(evt,"/dev/sdb",false,"").Contains("/dev/sdb"));Reject(()=>StorageProtocol.Reply(evt,"/dev/sda",false,""));Reject(()=>StorageProtocol.Reply(evt,"/dev/sdb",true,"ERASE /dev/sda"));Reject(()=>StorageProtocol.Reply(evt,"/dev/sdb",true,"ERASE /dev/sdb"));});
    UpdateTests.Run(Test,Assert);
    Test("Storage dialog has no erase controls and enables only prepared drives",()=>{
     var evt=Json.Read<Dictionary<string,object>>("{\"protocol_version\":1,\"request_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"can_initialize\":true,\"disks\":[{\"device\":\"/dev/sdb\",\"model\":\"Blank\",\"transport\":\"usb\",\"sectors\":134217728,\"xfs\":false},{\"device\":\"/dev/sdc\",\"model\":\"Prepared\",\"transport\":\"sata\",\"sectors\":134217728,\"xfs\":true}]}");
     using(var dialog=new StorageDialog(evt)){
      var panel=dialog.Controls[0];System.Windows.Forms.ComboBox drives=null;System.Windows.Forms.Button use=null;
-     foreach(System.Windows.Forms.Control control in panel.Controls){Assert(!(control is System.Windows.Forms.CheckBox)&&!(control is System.Windows.Forms.TextBox));if(control is System.Windows.Forms.ComboBox)drives=(System.Windows.Forms.ComboBox)control;foreach(System.Windows.Forms.Control child in control.Controls)if(child.Text=="Use selected drive")use=(System.Windows.Forms.Button)child;}
-     Assert(drives!=null&&use!=null&&!use.Enabled);drives.SelectedIndex=0;Assert(!use.Enabled);Reject(()=>StorageProtocol.Reply(evt,"/dev/sdb"));drives.SelectedIndex=1;Assert(use.Enabled);Assert(StorageProtocol.Reply(evt,"/dev/sdc").Contains("\"initialize\":false"));
+     foreach(System.Windows.Forms.Control control in panel.Controls){Assert(!(control is System.Windows.Forms.CheckBox)&&!(control is System.Windows.Forms.TextBox));if(control is System.Windows.Forms.ComboBox)drives=(System.Windows.Forms.ComboBox)control;foreach(System.Windows.Forms.Control child in control.Controls)if(child.Text=="Install")use=(System.Windows.Forms.Button)child;}
+     Assert(drives!=null&&use!=null&&use.Enabled&&drives.SelectedIndex==1);drives.SelectedIndex=0;Assert(!use.Enabled);Reject(()=>StorageProtocol.Reply(evt,"/dev/sdb"));drives.SelectedIndex=1;Assert(use.Enabled);Assert(StorageProtocol.Reply(evt,"/dev/sdc").Contains("\"initialize\":false"));
     }
    });
    Test("Temporary Alpine terminal details arrive before storage selection without ending monitoring",()=>{
@@ -77,10 +79,10 @@ namespace PhoenixSetup {
    });
    Test("Saved reconnect identity survives reopen and rejects another port",()=>{
     string folder=Path.Combine(Path.GetTempPath(),"phoenix-resume-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);
-    try{var saved=new ResumeRecord{DeviceAddress="169.254.3.1",HostAddress="169.254.3.2",Secret=new string('a',64),CidSha=new string('b',64),AdapterId="test-adapter",AdapterMac=new byte[]{1,2,3,4,5,6},Review=new DeviceReview{Identity="BCM97252SSV",Kernel="0",Rootfs="1"},SessionDirectory=folder,State="handoff"};string path=Path.Combine(folder,"resume.json");saved.Save(path);var loaded=ResumeRecord.Load(path);Assert(loaded.Secret==saved.Secret&&loaded.Review.Rootfs=="1");loaded.VerifyAdapter(new EthernetAdapter{Id="test-adapter",Mac=saved.AdapterMac});Reject(()=>loaded.VerifyAdapter(new EthernetAdapter{Id="other",Mac=saved.AdapterMac}));loaded.HostAddress="192.0.2.2";Reject(()=>loaded.Validate());loaded.HostAddress=saved.HostAddress;loaded.State="complete";loaded.Save(path);Assert(ResumeRecord.Load(path).State=="complete");}finally{Directory.Delete(folder,true);}
+    try{var saved=new ResumeRecord{DeviceAddress="169.254.3.1",HostAddress="169.254.3.2",Secret=new string('a',64),CidSha=new string('b',64),AdapterId="test-adapter",AdapterMac=new byte[]{1,2,3,4,5,6},Review=new DeviceReview{Identity=DeviceReview.RequiredBoard,Kernel="0",Rootfs="1"},SessionDirectory=folder,State="handoff"};string path=Path.Combine(folder,"resume.json");saved.Save(path);var loaded=ResumeRecord.Load(path);Assert(loaded.Secret==saved.Secret&&loaded.Review.Rootfs=="1");loaded.VerifyAdapter(new EthernetAdapter{Id="test-adapter",Mac=saved.AdapterMac});Reject(()=>loaded.VerifyAdapter(new EthernetAdapter{Id="other",Mac=saved.AdapterMac}));loaded.HostAddress="192.0.2.2";Reject(()=>loaded.Validate());loaded.HostAddress=saved.HostAddress;loaded.State="complete";loaded.Save(path);Assert(ResumeRecord.Load(path).State=="complete");}finally{Directory.Delete(folder,true);}
    });
    Test("Reconnect resolves the saved port regardless of default selection or renamed adapter",()=>{
-    var saved=new ResumeRecord{DeviceAddress="169.254.3.1",HostAddress="169.254.3.2",Secret=new string('a',64),CidSha=new string('b',64),AdapterId="test-adapter",AdapterMac=new byte[]{1,2,3,4,5,6},Review=new DeviceReview{Identity="BCM97252SSV",Kernel="0",Rootfs="1"},SessionDirectory=Path.GetTempPath(),State="handoff"};
+    var saved=new ResumeRecord{DeviceAddress="169.254.3.1",HostAddress="169.254.3.2",Secret=new string('a',64),CidSha=new string('b',64),AdapterId="test-adapter",AdapterMac=new byte[]{1,2,3,4,5,6},Review=new DeviceReview{Identity=DeviceReview.RequiredBoard,Kernel="0",Rootfs="1"},SessionDirectory=Path.GetTempPath(),State="handoff"};
     var other=new EthernetAdapter{Id="other",Mac=saved.AdapterMac};var original=new EthernetAdapter{Id="TEST-ADAPTER",Mac=(byte[])saved.AdapterMac.Clone(),Name="Renamed Ethernet",Index=99,Up=false};
     Assert(Object.ReferenceEquals(saved.ResolveAdapter(new[]{other,original}),original));Assert(Object.ReferenceEquals(saved.ResolveAdapter(new[]{original,other}),original));saved.VerifyAdapter(original);
     Reject(()=>saved.ResolveAdapter(new[]{other}));Reject(()=>saved.ResolveAdapter(new[]{new EthernetAdapter{Id=saved.AdapterId,Mac=new byte[]{6,5,4,3,2,1}}}));Reject(()=>saved.ResolveAdapter(new[]{original,original}));Reject(()=>saved.VerifyAdapter(null));
@@ -102,7 +104,18 @@ namespace PhoenixSetup {
    Test("Temporary address readiness is cancellable",()=>{var source=new System.Threading.CancellationTokenSource();source.Cancel();bool stopped=false;try{AddressReadiness.Wait(()=>"Preferred",()=>{throw new Exception("Cancelled readiness must not bind");},source.Token);}catch(OperationCanceledException){stopped=true;}finally{source.Dispose();}Assert(stopped);});
    Test("Factory PRNG reference outputs",()=>{var values=FactoryCandidates.Vector(1);Assert(values[0]==1804289383&&values[1]==846930886&&values[2]==1681692777);});
    Test("All microsecond seeds produce the validated candidate set",()=>{var values=FactoryCandidates.Generate(System.Threading.CancellationToken.None);Assert(values.Count==970291);uint previous=0;foreach(uint value in values){Assert(value>previous&&FactoryAddress.IsAllowed(value));previous=value;}});
-   Test("Typed factory setup address",()=>{Assert(FactoryAddress.Parse("10.12.34.56")==0x0a0c2238u);Assert(FactoryAddress.Parse(" 10.0.1.1 ")==0x0a000101u);foreach(string bad in new[]{"","10.0.0.5","10.1.2.0","10.1.2.254","10.254.1.1","192.168.1.20","10.1.2","10.01.2.3","fe80::1"}){bool refused=false;try{FactoryAddress.Parse(bad);}catch(FormatException){refused=true;}Assert(refused);}});
+   Test("Typed setup address accepts IPv4 outside the factory range",()=>{foreach(string good in new[]{"10.0.0.77","10.0.0.5","10.1.2.0","10.1.2.254","10.254.1.1","192.168.1.20","172.16.0.20","203.0.113.5","0.0.0.0","255.255.255.255"}){uint address=SetupAddress.Parse(good);Assert(new System.Net.IPAddress(new[]{(byte)(address>>24),(byte)(address>>16),(byte)(address>>8),(byte)address}).ToString()==good);}Assert(SetupAddress.Parse(" 10.0.0.77 ")==0x0a00004du);foreach(string bad in new[]{"","10.1.2","10.01.2.3","10.0.0.256","10.0.0.-1","dvr.local","10.0.0.77:23","fe80::1"}){bool refused=false;try{SetupAddress.Parse(bad);}catch(FormatException){refused=true;}Assert(refused);}});
+   Test("Manual ARP accepts only the entered address and preserves reply checks",()=>{
+    byte[] local={2,0,0,0,0,1},remote={2,0,0,0,0,2};
+    foreach(string text in new[]{"10.0.0.77","192.168.1.20","10.1.2.254"}){
+     uint target=SetupAddress.Parse(text);var packet=ArpPackets.Request(local,target,true);Assert(packet[38]==(byte)(target>>24)&&packet[41]==(byte)target);
+     Array.Copy(local,0,packet,0,6);Array.Copy(remote,0,packet,6,6);Array.Copy(remote,0,packet,22,6);Array.Copy(local,0,packet,32,6);packet[21]=2;
+     for(int j=0;j<4;j++)packet[28+j]=(byte)(target>>(24-8*j));packet[38]=169;packet[39]=254;packet[40]=254;packet[41]=1;
+     Assert(ArpPackets.Reply(packet,local)==null);Assert(ArpPackets.Reply(packet,local,target).Address==text);Assert(ArpPackets.Reply(packet,local,target^1)==null);
+     packet[32]^=1;Assert(ArpPackets.Reply(packet,local,target)==null);packet[32]^=1;
+     Array.Copy(local,0,packet,6,6);Array.Copy(local,0,packet,22,6);Assert(ArpPackets.Reply(packet,local,target)==null);
+    }
+   });
    Test("Wi-Fi adapters are labelled as going through the router",()=>{Assert(new EthernetAdapter{Name="Wi-Fi",Description="Intel",Wireless=true}.ToString().StartsWith("Wi-Fi, through your router: "));Assert(new EthernetAdapter{Name="Ethernet",Description="Realtek"}.ToString()=="Ethernet — Realtek");});
    Test("Full scan probes only the factory range",()=>{
     Assert(FactoryAddress.FullRangeCount==16322295&&FactoryAddress.FullRangeAddress(0)==0x0a000101u);
@@ -147,7 +160,7 @@ namespace PhoenixSetup {
    Test("Utility Linux boots diagnostics only and releases serial",()=>{
     string folder=Path.Combine(Path.GetTempPath(),"phoenix-utility-"+Guid.NewGuid().ToString("N"));var wire=new FakeWire();wire.Reads.Enqueue("BOLT> ");
     wire.Reply=text=>{string command=text.Trim();if(command=="batch -fatfs usbdisk0:phoenix/d00.txt")return "Starting program at 0x8000\nPHOENIX_DIAGNOSTICS_READY\n";
-     string body=command=="show devices"?"BCM97252SSV":command=="printenv STARTUP"?"STARTUP=printenv KERNEL":command=="printenv KERNEL"?"KERNEL=0":command=="printenv ROOTFS"?"ROOTFS=0":command=="printenv RUNLEVEL"?"RUNLEVEL=1":command=="printenv MEMCONFIG"?"MEMCONFIG=vmalloc=380m bmem=768m@1279m bmem=970m@2099m":command=="waitusb -t=10"?"USB ready":null;
+     string body=command=="show devices"?DeviceReview.RequiredBoard:command=="printenv STARTUP"?"STARTUP=printenv KERNEL":command=="printenv KERNEL"?"KERNEL=0":command=="printenv ROOTFS"?"ROOTFS=0":command=="printenv RUNLEVEL"?"RUNLEVEL=1":command=="printenv MEMCONFIG"?"MEMCONFIG=vmalloc=380m bmem=768m@1279m bmem=970m@2099m":command=="waitusb -t=10"?"USB ready":null;
      if(body==null)throw new Exception("Unsafe utility command: "+command);return body+"\nBOLT> ";};
     try{TerminalUtilities.Serial(wire,true,folder,System.Threading.CancellationToken.None,s=>{});Assert(wire.Closed&&wire.Writes.Count==8&&wire.Writes[7].Contains("d00.txt"));}finally{if(Directory.Exists(folder))Directory.Delete(folder,true);}
    });
@@ -165,7 +178,7 @@ namespace PhoenixSetup {
    Test("Unmodified box inspection and activation accept absent STARTUP",()=>{
     string folder=Path.Combine(Path.GetTempPath(),"phoenix-absent-startup-"+Guid.NewGuid().ToString("N"));var wire=new FakeWire();string startup=null;
     wire.Reply=text=>{string command=text.Trim();string body;
-     if(command=="show devices")body="BCM97252SSV flash0.kernel0";
+     if(command=="show devices")body=DeviceReview.RequiredBoard+" flash0.kernel0";
      else if(command=="printenv STARTUP")body=startup==null?"":"STARTUP="+startup;
      else if(command=="printenv KERNEL")body="KERNEL=0";
      else if(command=="printenv ROOTFS")body="ROOTFS=0";
@@ -179,16 +192,16 @@ namespace PhoenixSetup {
    });
    Test("Ambiguous environment reply rejected",()=>Reject(()=>DeviceReview.Value("BOLT> ","STARTUP")));
    Test("Original BOLT STARTUP absence read from full table",()=>{Assert(DeviceReview.ListingValue("KERNEL 0\nROOTFS 0\nBOLT> ","STARTUP")==null);Assert(DeviceReview.ListingValue("KERNEL 0\nROOTFS 0\nSTARTUP\nBOLT> ","STARTUP")=="");Reject(()=>DeviceReview.ListingValue("BOLT> ","STARTUP"));});
-   Test("Firmware banks 0 and 1 accepted without accepting arbitrary selections",()=>{foreach(string k in new[]{"0","1"})foreach(string r in new[]{"0","1"}){Assert(new DeviceReview{Identity="BCM97252SSV",Kernel=k,Rootfs=r}.Compatible);Assert(BootSlots.Entry("i",k,r)=="phoenix/i"+k+r+".txt");}Assert(!new DeviceReview{Identity="BCM97252SSV",Kernel="2",Rootfs="0"}.Compatible);Assert(!new DeviceReview{Identity="BCM97252SSV",Kernel="1",Rootfs="1",Memory="unknown"}.Compatible);Reject(()=>BootSlots.Entry("i","../1","1"));});
+   Test("Firmware banks 0 and 1 accepted without accepting arbitrary selections",()=>{foreach(string k in new[]{"0","1"})foreach(string r in new[]{"0","1"}){Assert(new DeviceReview{Identity=DeviceReview.RequiredBoard,Kernel=k,Rootfs=r}.Compatible);Assert(BootSlots.Entry("i",k,r)=="phoenix/i"+k+r+".txt");}Assert(!new DeviceReview{Identity=DeviceReview.RequiredBoard,Kernel="2",Rootfs="0"}.Compatible);Assert(!new DeviceReview{Identity=DeviceReview.RequiredBoard,Kernel="1",Rootfs="1",Memory="unknown"}.Compatible);Reject(()=>BootSlots.Entry("i","../1","1"));});
    Test("Running slot mismatch is rejected before policy or passwords",()=>{var expected=new DeviceReview{Kernel="1",Rootfs="1"};Assert(BootSlots.VerifyReported(new Dictionary<string,object>{{"kernel_slot",1},{"root_slot",1}},expected));Reject(()=>BootSlots.VerifyReported(new Dictionary<string,object>{{"kernel_slot",0},{"root_slot",1}},expected));string folder=Path.Combine(Path.GetTempPath(),"phoenix-slot-report-"+Guid.NewGuid().ToString("N"));var wire=new FakeWire();wire.Reads.Enqueue("PHOENIX_EVENT {\"event\":\"progress\",\"kernel_slot\":0,\"root_slot\":0}\n");try{using(var link=new SerialLink(wire,s=>{},folder,System.Threading.CancellationToken.None))Reject(()=>link.MonitorInstaller(evt=>{throw new Exception("Credentials must not be requested");},evt=>{},false,null,expected));Assert(wire.Writes.Count==0);}finally{if(Directory.Exists(folder))Directory.Delete(folder,true);}});
    Test("Slot 1 install and commit preserve stock selectors and verify fallback",()=>{
     string folder=Path.Combine(Path.GetTempPath(),"phoenix-slot1-"+Guid.NewGuid().ToString("N"));var wire=new FakeWire();string startup=null,level="4";
-    wire.Reply=text=>{string c=text.Trim(),body;if(c=="show devices")body="BCM97252SSV";else if(c=="printenv KERNEL")body="KERNEL=1";else if(c=="printenv ROOTFS")body="ROOTFS=1";else if(c=="printenv MEMCONFIG")body="MEMCONFIG="+DeviceReview.MemoryLayout;else if(c=="printenv RUNLEVEL")body="RUNLEVEL="+level;else if(c=="printenv STARTUP")body=startup==null?"":"STARTUP="+startup;else if(c=="setenv -p RUNLEVEL 1"){level="1";body="";}else if(c.StartsWith("setenv -p STARTUP \"")){startup=c.Substring("setenv -p STARTUP \"".Length).TrimEnd('"');body="";}else if(c=="waitusb -t=10")body="USB ready";else if(c=="batch -fatfs usbdisk0:phoenix/u11.txt")return "";else throw new Exception("Unexpected command: "+c);return c+"\n"+body+"\n*** command status = 0\nBOLT> ";};
+    wire.Reply=text=>{string c=text.Trim(),body;if(c=="show devices")body=DeviceReview.RequiredBoard;else if(c=="printenv KERNEL")body="KERNEL=1";else if(c=="printenv ROOTFS")body="ROOTFS=1";else if(c=="printenv MEMCONFIG")body="MEMCONFIG="+DeviceReview.MemoryLayout;else if(c=="printenv RUNLEVEL")body="RUNLEVEL="+level;else if(c=="printenv STARTUP")body=startup==null?"":"STARTUP="+startup;else if(c=="setenv -p RUNLEVEL 1"){level="1";body="";}else if(c.StartsWith("setenv -p STARTUP \"")){startup=c.Substring("setenv -p STARTUP \"".Length).TrimEnd('"');body="";}else if(c=="waitusb -t=10")body="USB ready";else if(c=="batch -fatfs usbdisk0:phoenix/u11.txt")return "";else throw new Exception("Unexpected command: "+c);return c+"\n"+body+"\n*** command status = 0\nBOLT> ";};
     try{using(var link=new SerialLink(wire,s=>{},folder,System.Threading.CancellationToken.None)){var review=link.Inspect();Assert(review.Compatible);link.BootInstaller(review);Assert(level=="1"&&startup==null&&wire.Writes.Contains("batch -fatfs usbdisk0:phoenix/u11.txt\r"));wire.Reads.Clear();link.CommitStartup(review);Assert(startup==BootSlots.Startup("1","1")&&level=="1");foreach(var command in wire.Writes)Assert(!command.StartsWith("setenv -p KERNEL")&&!command.StartsWith("setenv -p ROOTFS"));}}finally{if(Directory.Exists(folder))Directory.Delete(folder,true);}
    });
    Test("Changed firmware slots stop before boot or environment writes",()=>{
-    string folder=Path.Combine(Path.GetTempPath(),"phoenix-slot-change-"+Guid.NewGuid().ToString("N"));var wire=new FakeWire();wire.Reply=text=>{string c=text.Trim();string body=c=="show devices"?"BCM97252SSV":c=="printenv STARTUP"?"STARTUP=printenv KERNEL":c=="printenv KERNEL"?"KERNEL=0":c=="printenv ROOTFS"?"ROOTFS=1":c=="printenv RUNLEVEL"?"RUNLEVEL=1":c=="printenv MEMCONFIG"?"MEMCONFIG="+DeviceReview.MemoryLayout:null;if(body==null)throw new Exception("Must not write: "+c);return body+"\nBOLT> ";};
-    try{using(var link=new SerialLink(wire,s=>{},folder,System.Threading.CancellationToken.None))Reject(()=>link.BootInstaller(new DeviceReview{Identity="BCM97252SSV",Kernel="1",Rootfs="1"}));foreach(string c in wire.Writes)Assert(c.StartsWith("printenv")||c.StartsWith("show devices"));}finally{if(Directory.Exists(folder))Directory.Delete(folder,true);}
+    string folder=Path.Combine(Path.GetTempPath(),"phoenix-slot-change-"+Guid.NewGuid().ToString("N"));var wire=new FakeWire();wire.Reply=text=>{string c=text.Trim();string body=c=="show devices"?DeviceReview.RequiredBoard:c=="printenv STARTUP"?"STARTUP=printenv KERNEL":c=="printenv KERNEL"?"KERNEL=0":c=="printenv ROOTFS"?"ROOTFS=1":c=="printenv RUNLEVEL"?"RUNLEVEL=1":c=="printenv MEMCONFIG"?"MEMCONFIG="+DeviceReview.MemoryLayout:null;if(body==null)throw new Exception("Must not write: "+c);return body+"\nBOLT> ";};
+    try{using(var link=new SerialLink(wire,s=>{},folder,System.Threading.CancellationToken.None))Reject(()=>link.BootInstaller(new DeviceReview{Identity=DeviceReview.RequiredBoard,Kernel="1",Rootfs="1"}));foreach(string c in wire.Writes)Assert(c.StartsWith("printenv")||c.StartsWith("show devices"));}finally{if(Directory.Exists(folder))Directory.Delete(folder,true);}
    });
    Test("Non USB and system disks refused",()=>{Reject(()=>new UsbDisk{BusType="SATA",Drive="E",UniqueId="x"}.Guard());Reject(()=>new UsbDisk{BusType="USB",Drive="E",UniqueId="x",IsSystem=true}.Guard());});
    Test("Unformatted USB allowed only for explicit formatting",()=>{var disk=new UsbDisk{Number=2,Drive="",UniqueId="usb-id",BusType="USB",Size=16000000000};Reject(()=>disk.Guard());disk.Guard(true);});
@@ -199,7 +212,7 @@ namespace PhoenixSetup {
    });
    Test("Secrets excluded even if device echoes during configuration",()=>{
     string folder=Path.Combine(Path.GetTempPath(),"phoenix-wire-test-"+Guid.NewGuid().ToString("N"));var wire=new FakeWire();wire.Reads.Enqueue("PHOENIX_EVENT {\"event\":\"need-policy\",\"protocol_version\":2}\n");wire.Reads.Enqueue("PHOENIX_EVENT {\"event\":\"need-config\",\"echo_disabled\":true}\n");wire.Reads.Enqueue("never-log-this-secret\n");wire.Reads.Enqueue("PHOENIX_EVENT {\"event\":\"complete\",\"message\":\"done\"}\n");var visible=new StringBuilder();
-    try{using(var link=new SerialLink(wire,s=>visible.Append(s),folder,System.Threading.CancellationToken.None)){link.MonitorInstaller(evt=>"{\"root_password\":\"never-log-this-secret\"}",evt=>{});}Assert(wire.Writes.Count==2&&wire.Writes[1].StartsWith("PHOENIX_CONFIG "));Assert(!Json.Read<Dictionary<string,object>>(Encoding.UTF8.GetString(Convert.FromBase64String(wire.Writes[0].Substring(15).Trim())))["ignore_sha_mismatches"].Equals(true));Assert(!File.ReadAllText(Path.Combine(folder,"serial.log")).Contains("never-log-this-secret"));Assert(!visible.ToString().Contains("never-log-this-secret"));Assert(wire.Closed);}finally{Directory.Delete(folder,true);}
+    try{using(var link=new SerialLink(wire,s=>visible.Append(s),folder,System.Threading.CancellationToken.None)){link.MonitorInstaller(evt=>"{\"root_password\":\"never-log-this-secret\"}",evt=>{});}Assert(wire.Writes.Count==2&&wire.Writes[1].StartsWith("PHOENIX_CONFIG "));Assert(Json.Read<Dictionary<string,object>>(Encoding.UTF8.GetString(Convert.FromBase64String(wire.Writes[0].Substring(15).Trim())))["ignore_sha_mismatches"].Equals(true));Assert(!File.ReadAllText(Path.Combine(folder,"serial.log")).Contains("never-log-this-secret"));Assert(!visible.ToString().Contains("never-log-this-secret"));Assert(wire.Closed);}finally{Directory.Delete(folder,true);}
    });
    Test("Credentials refused unless echo-disabled acknowledgement received",()=>{
     string folder=Path.Combine(Path.GetTempPath(),"phoenix-wire-test-"+Guid.NewGuid().ToString("N"));var wire=new FakeWire();wire.Reads.Enqueue("PHOENIX_EVENT {\"event\":\"need-policy\",\"protocol_version\":2}\n");wire.Reads.Enqueue("PHOENIX_EVENT {\"event\":\"need-config\",\"echo_disabled\":false}\n");
@@ -218,9 +231,14 @@ namespace PhoenixSetup {
    Test("Both redirected pipes drain without deadlock",()=>{
     string result=Usb.PowerShell("[Console]::Error.Write(('E'*262144));[Console]::Out.Write(('O'*262144))",10000);Assert(result.Length==262144&&result[0]=='O');
    });
-   Test("Firmware override is transmitted only when explicitly selected",()=>{
+   Test("Required-file policy is automatic even with a legacy false flag",()=>{
     string folder=Path.Combine(Path.GetTempPath(),"phoenix-wire-test-"+Guid.NewGuid().ToString("N"));var wire=new FakeWire();wire.Reads.Enqueue("PHOENIX_EVENT {\"event\":\"need-policy\",\"protocol_version\":2}\n");wire.Reads.Enqueue("PHOENIX_EVENT {\"event\":\"need-config\",\"echo_disabled\":true}\n");wire.Reads.Enqueue("PHOENIX_EVENT {\"event\":\"complete\"}\n");
-    try{using(var link=new SerialLink(wire,s=>{},folder,System.Threading.CancellationToken.None))link.MonitorInstaller(evt=>"{}",evt=>{},true);var policy=Json.Read<Dictionary<string,object>>(Encoding.UTF8.GetString(Convert.FromBase64String(wire.Writes[0].Substring(15).Trim())));Assert(Convert.ToBoolean(policy["ignore_sha_mismatches"]));}finally{Directory.Delete(folder,true);}
+    try{using(var link=new SerialLink(wire,s=>{},folder,System.Threading.CancellationToken.None))link.MonitorInstaller(evt=>"{}",evt=>{},false);var policy=Json.Read<Dictionary<string,object>>(Encoding.UTF8.GetString(Convert.FromBase64String(wire.Writes[0].Substring(15).Trim())));Assert(Convert.ToBoolean(policy["ignore_sha_mismatches"]));Assert(Convert.ToString(policy["target_file_policy"])=="required-files");}finally{Directory.Delete(folder,true);}
+   });
+   Test("Factory utility versions are accepted but a missing utility is rejected",()=>{
+    EthernetInstallLink.RequireFactoryUtility(new byte[]{1,2,3});
+    Reject(()=>EthernetInstallLink.RequireFactoryUtility(null));
+    Reject(()=>EthernetInstallLink.RequireFactoryUtility(new byte[0]));
    });
    Test("Old USB protocol refused before requesting credentials",()=>{
     string folder=Path.Combine(Path.GetTempPath(),"phoenix-wire-test-"+Guid.NewGuid().ToString("N"));var wire=new FakeWire();wire.Reads.Enqueue("PHOENIX_EVENT {\"event\":\"need-config\",\"echo_disabled\":true}\n");

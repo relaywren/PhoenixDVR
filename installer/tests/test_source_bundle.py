@@ -6,6 +6,10 @@ def load(name):
 export=load('package-source.py');runtime=load('runtime-source.py');inputs=load('import-runtime.py')
 
 class SourceBundleTests(unittest.TestCase):
+ def test_policy_rejects_names_in_authored_documentation(self):
+  for name in export.NAMING_TERMS:
+   with self.assertRaisesRegex(ValueError,'prohibited product/model'):
+    export.audit({'README.md':('DVR '+name+' software').encode()})
  def test_current_export_excludes_standalone_utility(self):
   files=export.entries(ROOT)
   forbidden=('AccessBoot','AccessProgram','AccessTests','access-stage1','access-restore',
@@ -15,6 +19,8 @@ class SourceBundleTests(unittest.TestCase):
   for name in ('src/Core.cs','src/UsbDiscovery.cs','src/EthernetDiscovery.cs','src/EthernetTransport.cs','src/Program.cs','src/Updates.cs','tests/UsbDiscoveryTests.cs'):
    self.assertIn(name,files)
   self.assertNotIn(b'partial class EthernetInstallLink',files['src/EthernetTransport.cs'])
+  for name in ('src/learning/bootstrap.htm','src/learning/Discovery.cs','src/learning/Network.cs','src/learning/Server.cs','src/LearningSetup.cs','src/StockBoot.cs','src/LearningRelease.cs','tests/StockBootTests.cs','tests/learning-browser-checks.cjs','tools/import-learning-payload.py'):
+   self.assertIn(name,files)
  def test_images_reports_and_local_metadata_are_excluded(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)/'source';(root/'src').mkdir(parents=True);(root/'src/app.cs').write_text('class App {}')

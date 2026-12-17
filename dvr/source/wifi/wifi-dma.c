@@ -4,7 +4,7 @@
  *   wifi-dma MODULE.ko          (run inside the vendor chroot, after the display server)
  *
  * The driver is built for the stock kernel (4.1.20-1.9) and expects a secure DMA window that
- * the stock middleware set up first (libzebra yos_net_initWIFIDriver, M616T branch):
+ * the stock middleware set up first (libzebra yos_net_initWIFIDriver, target Wi-Fi branch):
  *   1. join the Nexus server, allocate 0x10b0000 bytes, 4096-byte aligned;
  *   2. open that physical range to PCIe with NEXUS_Security_SetPciERestrictedRange;
  *   3. load the module with secdma_addr/secdma_size and intf_name=wlan0 (module name "wl").

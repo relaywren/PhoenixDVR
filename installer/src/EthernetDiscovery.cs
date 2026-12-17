@@ -41,13 +41,14 @@ namespace PhoenixSetup {
    uint subnet=(uint)(index/253+1);
    return 0x0a000000u|((subnet/254)<<16)|((subnet%254)<<8)|(uint)(index%253+1);
   }
-  // Factory mode picks 10.a.b.c with each part 0-253 (a and b not both 0, c not 0).
+ }
+ public static class SetupAddress {
+  // Manual targets need not use the address generator from the inspected firmware.
   public static uint Parse(string text){
    IPAddress parsed;text=(text??"").Trim();
    if(!IPAddress.TryParse(text,out parsed)||parsed.AddressFamily!=System.Net.Sockets.AddressFamily.InterNetwork||parsed.ToString()!=text)throw new FormatException("Type the DVR's setup address as four numbers, like 10.12.34.56.");
    var b=parsed.GetAddressBytes();
    uint address=(uint)(b[0]<<24|b[1]<<16|b[2]<<8|b[3]);
-   if(!IsAllowed(address))throw new FormatException("The DVR's setup address starts with 10. and each other number is between 0 and 253, like 10.12.34.56.");
    return address;
   }
  }
@@ -67,19 +68,19 @@ namespace PhoenixSetup {
  }
  public sealed class DiscoveredBox {public string Address;public byte[] Mac;public long Probes;public double Seconds;}
  public static class ArpPackets {
-  public static byte[] Request(byte[] mac,uint target){
+  public static byte[] Request(byte[] mac,uint target,bool manual=false){
    if(mac==null||mac.Length!=6)throw new ArgumentException("Ethernet MAC required");
-   if(!FactoryAddress.IsAllowed(target))throw new ArgumentOutOfRangeException("target","Factory discovery only probes valid setup addresses.");
+   if(!manual&&!FactoryAddress.IsAllowed(target))throw new ArgumentOutOfRangeException("target","Factory discovery only probes valid setup addresses.");
    var p=new byte[60];for(int i=0;i<6;i++)p[i]=255;Array.Copy(mac,0,p,6,6);p[12]=8;p[13]=6;p[15]=1;p[16]=8;p[18]=6;p[19]=4;p[21]=1;Array.Copy(mac,0,p,22,6);
    // Raw ARP discovery does not need a Windows IP alias. Replies are captured on this adapter.
    p[28]=169;p[29]=254;p[30]=254;p[31]=1;for(int i=0;i<4;i++)p[38+i]=(byte)(target>>(24-8*i));return p;
   }
-  public static DiscoveredBox Reply(byte[] p,byte[] local){
+  public static DiscoveredBox Reply(byte[] p,byte[] local,uint? expectedAddress=null){
    if(p.Length<42||p[12]!=8||p[13]!=6||p[14]!=0||p[15]!=1||p[16]!=8||p[17]!=0||p[18]!=6||p[19]!=4||p[20]!=0||p[21]!=2)return null;
    bool self=true;
    for(int i=0;i<6;i++){if(p[i]!=local[i]||p[32+i]!=local[i]||p[22+i]!=p[6+i])return null;if(p[22+i]!=local[i])self=false;}
    uint address=(uint)(p[28]<<24|p[29]<<16|p[30]<<8|p[31]);
-   if(self||!FactoryAddress.IsAllowed(address))return null;
+   if(self||(expectedAddress.HasValue?address!=expectedAddress.Value:!FactoryAddress.IsAllowed(address)))return null;
    if(p[38]!=169||p[39]!=254||p[40]!=254||p[41]!=1)return null;
    var mac=new byte[6];Array.Copy(p,22,mac,0,6);return new DiscoveredBox{Address=new IPAddress(new[]{p[28],p[29],p[30],p[31]}).ToString(),Mac=mac};
   }
@@ -157,7 +158,7 @@ namespace PhoenixSetup {
     try{
      for(int attempt=1;attempt<=attempts;attempt++){
       token.ThrowIfCancellationRequested();progress("Asking for the DVR at "+text+" ("+attempt+" of "+attempts+")");
-      byte[] packet=ArpPackets.Request(adapter.Mac,address);var payload=new byte[76];
+      byte[] packet=ArpPackets.Request(adapter.Mac,address,true);var payload=new byte[76];
       Array.Copy(BitConverter.GetBytes(60),0,payload,8,4);Array.Copy(BitConverter.GetBytes(60),0,payload,12,4);Array.Copy(packet,0,payload,16,60);
       var q=(Queue)Marshal.PtrToStructure(queue,typeof(Queue));Marshal.Copy(payload,0,q.Buffer,payload.Length);q.Length=(uint)payload.Length;Marshal.StructureToPtr(q,queue,false);
       if(transmit(tx,queue,0)!=(uint)payload.Length)throw new IOException("Network transmission stopped; capture logs saved");
@@ -166,7 +167,7 @@ namespace PhoenixSetup {
        while((result=next(rx,out header,out data))==1){
         var h=(Header)Marshal.PtrToStructure(header,typeof(Header));if(h.Captured>128)throw new IOException("Invalid network capture size. Check you have selected the right network connection.");var bytes=new byte[h.Captured];Marshal.Copy(data,bytes,0,bytes.Length);
         capture.Write(h.Seconds);capture.Write(h.Microseconds);capture.Write(h.Captured);capture.Write(h.Length);capture.Write(bytes);
-        var box=ArpPackets.Reply(bytes,adapter.Mac);if(box!=null&&box.Address==text){box.Probes=attempt;box.Seconds=watch.Elapsed.TotalSeconds;File.WriteAllText(Path.Combine(folder,"discovery.json"),Json.Write(box));return box;}
+        var box=ArpPackets.Reply(bytes,adapter.Mac,address);if(box!=null&&box.Address==text){box.Probes=attempt;box.Seconds=watch.Elapsed.TotalSeconds;File.WriteAllText(Path.Combine(folder,"discovery.json"),Json.Write(box));return box;}
        }
        if(result<0)throw new IOException("Network capture stopped");
        if(token.WaitHandle.WaitOne(50))token.ThrowIfCancellationRequested();

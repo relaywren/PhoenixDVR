@@ -23,6 +23,13 @@ hard drive. You can pause, rewind and fast-forward within that window, and catch
 back up to live whenever you like. One of the box's four tuners is set aside just
 for live TV, so watching never gets in the way of a recording.
 
+In Settings > Live TV Timeshift Options, keep the default four-hour window or
+choose a custom size in GB with Up/Down, then OK to save. Custom sizes are limited
+to 90% of currently free space. Buffer only while watching is the default: menus
+keep buffering for up to ten minutes, while standby and saved recording playback
+stop it. Choose Continue Recording to Buffer 24/7 to keep the last channel rolling
+through standby and recording playback while the device remains powered on.
+
 **Record programmes.** Pick a show in the guide and choose *Schedule this
 programme*. Up to three channels can record at once, using the box's other three
 tuners. Shows that are still recording appear at the top of the Recordings list

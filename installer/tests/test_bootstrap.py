@@ -86,7 +86,22 @@ class InitialCommitTests(unittest.TestCase):
    with self.assertRaisesRegex(ValueError,'Existing installation'):stage2.commit_initial(system,disk,SimpleNamespace(initialize=lambda *a:None))
    self.assertTrue(system.is_dir())
 
-class RelaxedFirmwareTests(unittest.TestCase):
+class RequiredFirmwareTests(unittest.TestCase):
+ def test_missing_required_library_or_module_still_fails(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=Path(d);old,new,rows=self.fixture(root)
+   library=root/'stock/lib/libtest.so';original=library.read_bytes();library.unlink()
+   with patch.object(harvest,'requirements',return_value=rows):
+    with self.assertRaisesRegex(ValueError,'Required target dependency is missing'):harvest.check(root,[root/'stock'])
+   library.write_bytes(original);rows.append(('0'*64,'modules/nexus.ko'))
+   with patch.object(harvest,'requirements',return_value=rows):
+    with self.assertRaisesRegex(ValueError,'modules/nexus.ko'):harvest.check(root,[root/'stock'])
+ def test_reference_hash_scan_is_not_used_by_default(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=Path(d);old,new,rows=self.fixture(root)
+   with patch.object(harvest,'requirements',return_value=rows),patch.object(harvest,'index',side_effect=AssertionError('Reference hashing must not run')):
+    selected,found=harvest.check(root,[root/'stock'])
+   self.assertEqual(len(selected),3)
  def fixture(self,root):
   old=root/'stock/chrome/bin/webkitGl39';new=root/'stock/chrome/bin/webkitGl40';old.mkdir(parents=True);new.mkdir()
   header=bytearray(20);header[:6]=b'\x7fELF\x01\x01';struct.pack_into('<H',header,18,40)
@@ -94,32 +109,33 @@ class RelaxedFirmwareTests(unittest.TestCase):
   (new/'resources.pak').write_bytes(b'new resources');(old/'resources.pak').write_bytes(b'old resources');(root/'stock/lib').mkdir();(root/'stock/lib/libtest.so').write_bytes(b'updated library')
   rows=[(harvest.sha(old/'chrome.202504071556'),'runtime/opt/chromium/bin/chrome.202504071556'),(harvest.sha(old/'resources.pak'),'runtime/opt/chromium/bin/resources.pak'),('a'*64,'runtime/lib/libtest.so')]
   return old,new,rows
- def test_override_selects_new_browser_and_its_own_resources(self):
+ def test_required_files_select_new_browser_and_its_own_resources(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d);old,new,rows=self.fixture(root);report=[]
    with patch.object(harvest,'requirements',return_value=rows):chosen,found=harvest.check(root,[root/'stock'],ignore_mismatches=True,selection_report=report)
    names={name:digest for digest,name in chosen};self.assertIn('runtime/opt/chromium/bin/chrome.202612010000',names);self.assertEqual(found[names['runtime/opt/chromium/bin/resources.pak']],new/'resources.pak');self.assertTrue(any(not v['known_sha_matches'] for v in report))
- def test_override_still_refuses_missing_browser_resources(self):
+ def test_required_files_still_refuse_missing_browser_resources(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d);old,new,rows=self.fixture(root);(new/'resources.pak').unlink()
    with patch.object(harvest,'requirements',return_value=rows):
     with self.assertRaisesRegex(ValueError,'Selected Chrome bundle is missing'):harvest.check(root,[root/'stock'],ignore_mismatches=True)
- def test_strict_mode_refuses_newer_browser_even_when_old_hash_is_available(self):
+ def test_newer_browser_is_accepted_by_default_even_when_old_hash_is_available(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d);old,new,rows=self.fixture(root);rows[-1]=(harvest.sha(root/'stock/lib/libtest.so'),rows[-1][1])
    with patch.object(harvest,'requirements',return_value=rows):
-    with self.assertRaisesRegex(ValueError,'Newest target Chrome'):harvest.check(root,[root/'stock'])
- def test_override_hashes_only_selected_files_not_all_target_files(self):
+    selected,found=harvest.check(root,[root/'stock'])
+   self.assertIn('runtime/opt/chromium/bin/chrome.202612010000',[name for digest,name in selected])
+ def test_copy_integrity_hashes_only_selected_files_not_all_target_files(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d);old,new,rows=self.fixture(root);(root/'stock/unrelated-private-file').write_bytes(b'not a dependency');actual=harvest.sha;hashed=[]
    def record(path):hashed.append(Path(path));return actual(path)
    with patch.object(harvest,'requirements',return_value=rows),patch.object(harvest,'sha',side_effect=record):harvest.check(root,[root/'stock'],ignore_mismatches=True)
    self.assertNotIn(root/'stock/unrelated-private-file',hashed)
- def test_policy_defaults_are_explicit_boolean(self):
+ def test_legacy_policy_boolean_cannot_reenable_reference_hash_checks(self):
   for value in (False,True):
    text='PHOENIX_POLICY '+base64.b64encode(json.dumps({'ignore_sha_mismatches':value}).encode()).decode()+'\n'
-   with patch.object(stage2.sys,'stdin',io.StringIO(text)),contextlib.redirect_stdout(io.StringIO()):self.assertIs(stage2.receive_policy(),value)
- def test_invalid_policy_does_not_enable_override(self):
+   with patch.object(stage2.sys,'stdin',io.StringIO(text)),contextlib.redirect_stdout(io.StringIO()):self.assertIs(stage2.receive_policy(),True)
+ def test_invalid_protocol_policy_is_rejected(self):
   text='PHOENIX_POLICY '+base64.b64encode(json.dumps({'ignore_sha_mismatches':'true'}).encode()).decode()+'\n'
   with patch.object(stage2.sys,'stdin',io.StringIO(text)),contextlib.redirect_stdout(io.StringIO()):
    with self.assertRaisesRegex(ValueError,'policy'):stage2.receive_policy()
@@ -173,10 +189,12 @@ class FontPolicyTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d);rows=self.fixture(root);(root/'stock/fonts/Texta-Light.ttf').write_bytes(b'not a font')
    with self.assertRaisesRegex(ValueError,'Invalid target font'):self.check(root,rows)
- def test_native_mismatch_still_fails_without_override(self):
+ def test_native_firmware_version_variants_are_accepted_without_override(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d);rows=self.fixture(root);(root/'stock/lib/libnative.so').write_bytes(b'changed')
-   with self.assertRaisesRegex(ValueError,'runtime/lib/libnative.so'):self.check(root,rows)
+   selected,found=self.check(root,rows)
+   digest=next(h for h,n in selected if n=='runtime/lib/libnative.so')
+   self.assertEqual(found[digest].read_bytes(),b'changed')
  def test_font_mutation_after_selection_fails_copy_integrity(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d);rows=self.fixture(root);selected,found=self.check(root,rows);self.font(root/'stock/fonts/Texta-Light.ttf',b'changed')

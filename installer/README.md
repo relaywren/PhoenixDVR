@@ -1,5 +1,42 @@
 # Phoenix Windows Device Setup
 
+## Current installation
+
+One download contains new-device setup, signed updates, repair/recovery, Utilities
+and Advanced view. Choose **Set up a new DVR** for the automatic direct-Ethernet
+method. **Use Legacy Installer** on the preparation page switches to the preserved
+remote-control method; no separate download is needed.
+
+1. **Get ready**: grab a USB stick and an Ethernet cable, then press **I've got
+   everything**. The USB stays in the DVR afterwards.
+2. **USB stick**: select and prepare the stick on the PC. Erasing asks for
+   confirmation. The existing preparation and Advanced controls remain available.
+3. **Connect**: keep the DVR powered off and the USB out. Connect the DVR directly
+   to the PC, as illustrated. Turn on the DVR, leave the USB out and wait a few
+   seconds for the Ethernet connection. Select that PC Ethernet port and press
+   **I'm Ready**.
+   The PC starts the isolated automatic-network and setup services at this point.
+4. **Install**: keep the DVR powered on. Setup shows connection/checking
+   progress, then asks you to insert the prepared stick into the rear USB port.
+   Original boot settings are backed up, both copies are verified, and the entire
+   USB payload is checked before one reboot into the setup environment.
+5. Choose storage and account details when prompted. Progress uses file counts.
+   Storage must already have a compatible XFS partition; Setup does not format it.
+   Leave the boot USB in the DVR. Power off, connect TV and aerial, then power on
+   to scan channels. Removing the USB restores the original-software boot route.
+
+The DVR and PC must be the only devices on the direct cable. Automatic setup
+requires a wired Ethernet port and does not use a router or Npcap. The DVR should
+use automatic network settings; a supported existing direct connection can also
+be detected and verified. No certificate is installed on either device.
+Keep the PC session logs and recovery keys if setup is interrupted. **Update my
+DVR** and **Fix a problem** remain on the home page. Advanced view retains the
+technical controls and logs. The hidden manual-address test screen remains
+available with `--manual-network`; `--legacy` opens the full interface with the
+remote-control method selected.
+
+## Preserved tools and remote-control method
+
 A Windows application for preparing a Phoenix USB stick and installing Phoenix
 on a supported DVR. Direct Ethernet access is the default connection method;
 UART/BOLT is available under Advanced. The Utilities tab provides terminal
@@ -23,8 +60,14 @@ Phoenix Setup opens on one question: **Set up a new DVR**, **Update my DVR** or
 **Fix a problem**. Each path uses plain language and one main button per screen.
 Switch on **Advanced view** (top right) to show the technical controls on every
 screen: USB payload folder, UART/BOLT connection, discovery options, separate
-root and Tvheadend passwords, band plan, SHA override, SSH keys, publisher keys,
+root and Tvheadend passwords, band plan, SSH keys, publisher keys,
 rollback, Utilities and the technical log.
+
+Installation requires the firmware files Phoenix uses to be present, but accepts
+different file versions from newer firmware automatically. There is no SHA mismatch
+override to select. Installer/update integrity and copy readback remain checked.
+
+The following sequence applies after selecting **Use Legacy Installer**.
 
 1. **Get ready**: a USB stick up to the 64 GB class, a network cable, the remote.
 2. **USB stick**: choose the stick and prepare it. Erasing asks for confirmation.
@@ -40,8 +83,10 @@ rollback, Utilities and the technical log.
    the page offers its download link when it is missing. The DVR restarts after
    the sequence; wait at least 2 minutes before searching. Over Wi-Fi the
    search sends probes more slowly and takes about 10 minutes. In Advanced
-   view, **I know the DVR's setup address** skips the search: type the 10.x
-   address an earlier search found (Setup keeps the last one). After discovery
+   view, **I know the DVR's setup address** skips the search: type the IPv4
+   address shown on the DVR setup screen or found by an earlier search (Setup
+   keeps the last one). Manual entry accepts addresses outside the factory scan
+   range. After discovery
    and verification, insert the prepared USB into the rear port when prompted;
    keep the DVR powered on.
 5. **Install**: storage must already have an XFS first partition compatible with

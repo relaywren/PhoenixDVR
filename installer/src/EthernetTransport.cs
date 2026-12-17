@@ -74,7 +74,7 @@ namespace PhoenixSetup {
    }catch{client.Close();throw;}
   }
  }
- public sealed class FactoryTerminal:IDisposable {
+ public sealed class FactoryTerminal:IDisposable,IDeviceShell {
   readonly TcpClient client;readonly NetworkStream stream;CancellationToken token;readonly StreamWriter transcript;int telnet,option;
   public FactoryTerminal(TcpClient connection,string folder,CancellationToken cancellation){client=connection;stream=client.GetStream();token=cancellation;Directory.CreateDirectory(folder);transcript=new StreamWriter(Path.Combine(folder,"factory-terminal.log"),false,new UTF8Encoding(false)){AutoFlush=true};}
   public void SetCancellation(CancellationToken value){token=value;}
@@ -181,9 +181,76 @@ namespace PhoenixSetup {
   public static ResumeRecord Load(string path){var record=Json.Read<ResumeRecord>(File.ReadAllText(path));if(record==null)throw new InvalidDataException("Empty saved installer connection");record.Validate();return record;}
  }
  public sealed class EthernetInstallLink:IDisposable {
-  const string Utility="/home/hybroad/bin/yuxing-utility.elf",UtilitySha="ea990fceb3b6d41412fda8e739bf0ec39bbab05ce9158e41668864a859b318b4";
+  const string Utility="/home/hybroad/bin/yuxing-utility.elf";
   readonly EthernetAdapter adapter;readonly string folder;readonly Action<string> progress;CancellationToken token;TemporaryIPv4 factoryAlias,bridgeAlias;FactoryTerminal terminal;TcpClient installer;NvramMap original;string cidSha,usbMount;public DeviceReview Review;public DiscoveredBox Box;
+  ResumeRecord stockSaved;NvramMap stockExpected;string stockResumePath;
+  public bool StockBootPrepared{get{return stockExpected!=null;}}
+  public bool StockRebootRequested{get;private set;}
   public EthernetInstallLink(EthernetAdapter selected,DiscoveredBox box,string session,Action<string> status,CancellationToken cancellation){adapter=selected;Box=box;folder=session;progress=status;token=cancellation;Directory.CreateDirectory(folder);}
+  public DeviceReview InspectStock(string localAddress){
+   terminal=new FactoryTerminal(DirectSocket.Connect(adapter,localAddress,Box.Address,2323,7000,token),folder,token);terminal.Login();
+   terminal.Run("unset LD_PRELOAD; export LD_LIBRARY_PATH="+StockBoot.LibraryPath);
+   string command=terminal.Run("cat /proc/cmdline"),model=terminal.Run("tr '\\000' ' ' < /proc/device-tree/model");
+   string cid=terminal.Run("cat /sys/class/block/mmcblk0/device/cid").Trim();if(!Regex.IsMatch(cid,@"^[0-9a-fA-F]{32}$"))throw new IOException("Cannot verify device identity");cidSha=Hash(Encoding.ASCII.GetBytes(cid));
+   var maps=ReadMaps("original-stock");if(!maps[0].Same(maps[1]))throw new IOException("The two saved environment copies differ. No boot setting was changed.");original=maps[0];
+   Review=StockBoot.Validate(original,command,model,terminal.Run("uname -r").Trim(),terminal.Run("uname -m").Trim());
+   RequireFactoryUtility(terminal.ReadFile(Utility));terminal.Run(StockBoot.UtilityCommand("-pserial"));
+   File.WriteAllText(Path.Combine(folder,"original-device.json"),Json.Write(new{review=Review,cid_sha256=cidSha,stock_ip=Box.Address,source="learning-stock"}));return Review;
+  }
+  public void PrepareStockBoot(string payload){
+   LearningRelease.RequireBuild44(payload);
+   if(terminal==null||Review==null)throw new IOException("Connect and review the stock DVR first.");
+   if(stockExpected!=null){Require(stockExpected,"stock-boot-rechecked");return;}
+   byte[] random=new byte[32];using(var rng=RandomNumberGenerator.Create())rng.GetBytes(random);
+   string secret=BitConverter.ToString(random).Replace("-","").ToLowerInvariant();int subnet=1+random[0]%254;
+   string deviceAddress="169.254."+subnet+".1",hostAddress="169.254."+subnet+".2";
+   bridgeAlias=new TemporaryIPv4(adapter,hostAddress,"255.255.255.252",folder,token);
+   stockSaved=new ResumeRecord{DeviceAddress=deviceAddress,HostAddress=hostAddress,Secret=secret,CidSha=cidSha,AdapterId=adapter.Id,AdapterMac=adapter.Mac,Review=Review,IgnoreHashes=true,SessionDirectory=Directory.GetParent(folder).FullName,State="awaiting-usb"};
+   stockResumePath=Path.Combine(folder,"resume.json");
+   progress("Saving recovery information and configuring USB boot");
+   stockExpected=StockBoot.Configure(terminal,original,Review,cidSha,()=>{
+    stockSaved.Save(stockResumePath);
+    foreach(string name in new[]{"resume.json","original-device.json","original-stock-p1.bin","original-stock-p2.bin"})using(var savedFile=new FileStream(Path.Combine(folder,name),FileMode.Open,FileAccess.ReadWrite,FileShare.Read))savedFile.Flush(true);
+   },(expected,label)=>Require(expected,label));
+   File.WriteAllText(Path.Combine(folder,"handoff.json"),Json.Write(new{STARTUP=stockExpected.Get("STARTUP"),RUNLEVEL="1",KERNEL=Review.Kernel,ROOTFS=Review.Rootfs,cid_sha256=cidSha,device_ip=deviceAddress,host_ip=hostAddress,boot_hook_changed=true,state="awaiting-usb",source="learning-stock"}));
+   progress("USB boot settings verified in both copies. Ready to verify the USB stick.");
+  }
+  public void ContinueStockInstall(string payload,Func<Dictionary<string,object>,string> configuration,Action<Dictionary<string,object>> events,Func<string> recoveryKey,Func<Dictionary<string,object>,bool> retry){
+   LearningRelease.RequireBuild44(payload);
+   if(stockSaved==null||stockExpected==null||terminal==null)throw new IOException("Prepare the stock USB boot settings first.");
+   Require(stockExpected,"stock-before-usb");
+   if(Hash(Encoding.ASCII.GetBytes(terminal.Run("cat /sys/class/block/mmcblk0/device/cid").Trim()))!=cidSha)throw new IOException("Device identity changed. Reboot was not requested.");
+   while((usbMount=FindUsbMount())==null){
+    if(retry==null||!retry(new Dictionary<string,object>{{"code","usb-missing"},{"message","Insert the prepared Phoenix stick into the DVR's rear USB port, wait 15 seconds, then try again. The DVR has not been rebooted."}}))throw new OperationCanceledException("USB boot is configured; the DVR was not rebooted. You can retry with the prepared USB.");
+    token.ThrowIfCancellationRequested();
+   }
+   // Verify the COMPLETE prepared payload, not merely the bootstrap scripts.
+   var manifest=Usb.Validate(payload);
+   string check="/tmp/phoenix-stock-check-"+stockSaved.Secret.Substring(0,12);
+   string q=FactoryTerminal.Quote(usbMount),c=FactoryTerminal.Quote(check);
+   terminal.Run("mkdir -p "+c+" && chmod 700 "+c+" && cp "+q+"/phoenix/check-busybox "+c+"/busybox && cp "+q+"/phoenix/check-ld-musl-armhf.so.1 "+c+"/ld-musl-armhf.so.1 && chmod 700 "+c+"/* && ln -sf ld-musl-armhf.so.1 "+c+"/libc.musl-armv7.so.1",30,true);
+   progress("Verifying USB helpers before checking the complete stick");
+   foreach(var file in manifest.Files)if(file.Path=="phoenix/check-busybox"||file.Path=="phoenix/check-ld-musl-armhf.so.1")StockBoot.VerifyFile(terminal,check+"/"+(file.Path.EndsWith("check-busybox")?"busybox":"ld-musl-armhf.so.1"),file.Bytes,file.Sha256);
+   string verifier="LD_PRELOAD= LD_LIBRARY_PATH= "+c+"/ld-musl-armhf.so.1 --library-path "+c+" "+c+"/busybox";
+   // Pin the checksum list to this PC payload before trusting its entries.
+   string sums=terminal.Run(verifier+" sha256sum "+q+"/phoenix/SHA256SUMS",60,true);
+   if(!sums.StartsWith(Json.Sha(Path.Combine(payload,"phoenix","SHA256SUMS"))+" ",StringComparison.Ordinal))throw new IOException("USB checksum list differs from build44.");
+   int verified=0;foreach(var file in manifest.Files){
+    token.ThrowIfCancellationRequested();progress("Verifying file "+(++verified)+" of "+manifest.Files.Count);
+    string result=terminal.Run(verifier+" sha256sum "+FactoryTerminal.Quote(usbMount+"/"+file.Path),180,true);
+    if(!result.StartsWith(file.Sha256+" ",StringComparison.Ordinal))throw new IOException("USB readback mismatch: "+file.Path);
+   }
+   foreach(string name in new[]{"stage1.sh","stage2.py","network-bridge.py","harvest.py","slots.py"})if(Hash(terminal.ReadFile(usbMount+"/phoenix/"+name))!=Json.Sha(Path.Combine(payload,"phoenix",name)))throw new IOException("USB readback mismatch: "+name);
+   var network=new{version=1,device_ip=stockSaved.DeviceAddress,host_ip=stockSaved.HostAddress,port=18991,token=stockSaved.Secret,device_cid_sha256=cidSha};string json=Json.Write(network);
+   terminal.Run("printf '%s\\n' "+FactoryTerminal.Quote(json)+" > "+q+"/phoenix/setup-network.json && sync",30,true);
+   if(Encoding.UTF8.GetString(NvramMap.Octal(terminal.Run("od -v -b "+q+"/phoenix/setup-network.json",60,true))).Trim()!=json)throw new IOException("USB connection metadata readback differs. Reboot was not requested.");
+   Require(stockExpected,"stock-before-reboot");stockSaved.State="handoff";stockSaved.Save(stockResumePath);
+   progress("USB verified. Restarting the DVR into setup environment");
+   StockRebootRequested=true;
+   try{terminal.Run("cd /; sync; /sbin/reboot",8,true);}catch(EndOfStreamException){}catch(TimeoutException){}
+   terminal.Dispose();terminal=null;ConnectInstaller(stockSaved,300);
+   MonitorInstaller(stockSaved,stockResumePath,configuration,events,recoveryKey,false,retry);
+  }
   public void ReleaseTerminal(){if(terminal!=null){terminal.Dispose();terminal=null;}}
   public void RetainRecoveryAddress(){ReleaseTerminal();if(installer!=null){installer.Close();installer=null;}if(factoryAlias!=null){factoryAlias.Dispose();factoryAlias=null;}}
   public void ExitFactoryMode(bool reboot){
@@ -192,7 +259,7 @@ namespace PhoenixSetup {
    try{
     terminal.Login();string cid=Hash(Encoding.ASCII.GetBytes(terminal.Run("cat /sys/class/block/mmcblk0/device/cid").Trim()));if(cid!=cidSha)throw new IOException("Device identity changed; RUNLEVEL was not changed");
     Require(original,"factory-exit-before");
-    if(Hash(terminal.ReadFile(Utility))!=UtilitySha)throw new IOException("Factory utility SHA differs; RUNLEVEL was not changed");
+    RequireFactoryUtility(terminal.ReadFile(Utility));
     var wanted=FactoryExitTarget(original);
     terminal.Run("LD_PRELOAD= LD_LIBRARY_PATH=/lib:/usr/lib:/home/hybroad/lib "+Utility+" -env RUNLEVEL 1");
     Require(wanted,"factory-exit-verified");original=wanted;
@@ -202,17 +269,18 @@ namespace PhoenixSetup {
   }
   public static NvramMap FactoryExitTarget(NvramMap before){if(!BootSlots.Valid(before.Get("KERNEL"))||!BootSlots.Valid(before.Get("ROOTFS"))||(before.Get("RUNLEVEL")!="4"&&before.Get("RUNLEVEL")!="1"))throw new IOException("Unsupported environment for leaving factory mode");var wanted=before.Copy();wanted.Set("RUNLEVEL","1");return wanted;}
   public void SetCancellation(CancellationToken value){token=value;if(terminal!=null)terminal.SetCancellation(value);}
+  public static void RequireFactoryUtility(byte[] bytes){if(bytes==null||bytes.Length==0)throw new IOException("Required factory utility is missing or empty: "+Utility);}
   public static string Hash(byte[] bytes){using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();}
   NvramMap[] ReadMaps(string label){var result=new NvramMap[2];for(int i=0;i<2;i++){byte[] bytes=NvramMap.Octal(terminal.Run("dd if=/dev/mmcblk0p"+(i+1)+" bs=512 count=5 2>/dev/null | od -v -b"));File.WriteAllBytes(Path.Combine(folder,label+"-p"+(i+1)+".bin"),bytes);result[i]=NvramMap.Parse(bytes);}return result;}
   void Require(NvramMap expected,string label){foreach(var actual in ReadMaps(label))if(!actual.Same(expected))throw new IOException("Device environment readback differs. Keep the DVR powered on; review recovery logs.");}
   public DeviceReview Inspect(){
-   byte[] address=IPAddress.Parse(Box.Address).GetAddressBytes();if(address[0]!=10)throw new IOException("Factory discovery returned an unexpected address");address[3]=(byte)(address[3]==1?2:address[3]==254?253:address[3]^1);if(address[3]==0||address[3]==255)throw new IOException("Cannot choose a temporary factory address");
+   SetupAddress.Parse(Box.Address);byte[] address=IPAddress.Parse(Box.Address).GetAddressBytes();address[3]=(byte)(address[3]==1?2:address[3]==254?253:address[3]^1);if(address[3]==0||address[3]==255)throw new IOException("Cannot choose a temporary factory address");
    progress("Waiting for Windows to activate the temporary Ethernet address");factoryAlias=new TemporaryIPv4(adapter,new IPAddress(address).ToString(),"255.255.255.0",folder,token);terminal=new FactoryTerminal(DirectSocket.Connect(adapter,factoryAlias.Address,Box.Address,23,7000,token),folder,token);terminal.Login();
-   string command=terminal.Run("cat /proc/cmdline"),model=terminal.Run("tr '\\000' ' ' < /proc/device-tree/model");if(!Regex.IsMatch(command,@"\brunlevel=4\b")||command.Contains("HYBROAD_PARTITION")||command.Contains("HYBROAD_WAYLAND_PARTITION")||!model.Contains("BCM97252SSV"))throw new IOException("This is not the supported factory mode/board. No device settings were changed.");
+   string command=terminal.Run("cat /proc/cmdline"),model=terminal.Run("tr '\\000' ' ' < /proc/device-tree/model");if(!Regex.IsMatch(command,@"\brunlevel=4\b")||command.Contains("HYBROAD_PARTITION")||command.Contains("HYBROAD_WAYLAND_PARTITION")||!DeviceReview.SupportedBoard(model))throw new IOException("This is not the supported factory mode/board. No device settings were changed.");
    string cid=terminal.Run("cat /sys/class/block/mmcblk0/device/cid").Trim();if(!Regex.IsMatch(cid,@"^[0-9a-fA-F]{32}$"))throw new IOException("Cannot verify device identity");cidSha=Hash(Encoding.ASCII.GetBytes(cid));
    var maps=ReadMaps("original");original=maps[0];if(!maps[0].Same(maps[1]))throw new IOException("The two device environment copies differ. Use Advanced recovery to review them before installation.");
    if(original.Get("RUNLEVEL")!="4"||!BootSlots.Valid(original.Get("KERNEL"))||!BootSlots.Valid(original.Get("ROOTFS"))||original.Get("MEMCONFIG")!=DeviceReview.MemoryLayout)throw new IOException("Unsupported active firmware or memory layout");
-   Review=new DeviceReview{Identity=model.Trim()+" / M616T factory",Kernel=original.Get("KERNEL"),Rootfs=original.Get("ROOTFS"),Memory=original.Get("MEMCONFIG"),Runlevel=original.Get("RUNLEVEL"),Startup=original.Get("STARTUP"),StartupAbsent=original.Get("STARTUP")==null};File.WriteAllText(Path.Combine(folder,"original-device.json"),Json.Write(new{review=Review,cid_sha256=cidSha,MAC=BitConverter.ToString(Box.Mac),factory_ip=Box.Address}));return Review;
+   Review=new DeviceReview{Identity=model.Trim()+" / DVR",Kernel=original.Get("KERNEL"),Rootfs=original.Get("ROOTFS"),Memory=original.Get("MEMCONFIG"),Runlevel=original.Get("RUNLEVEL"),Startup=original.Get("STARTUP"),StartupAbsent=original.Get("STARTUP")==null};File.WriteAllText(Path.Combine(folder,"original-device.json"),Json.Write(new{review=Review,cid_sha256=cidSha,MAC=BitConverter.ToString(Box.Mac),factory_ip=Box.Address}));return Review;
   }
   string FindUsbMount(){
    string found=null;
@@ -223,6 +291,7 @@ namespace PhoenixSetup {
    }
    return found;
   }
+  // The legacy bool/saved IgnoreHashes field cannot re-enable firmware pinning.
   public void Install(string payload,Func<Dictionary<string,object>,string> configuration,Action<Dictionary<string,object>> events,bool ignoreHashes,Func<string> recoveryKey=null,Func<Dictionary<string,object>,bool> retry=null){
    Usb.Validate(payload);if(Review==null||!Review.Compatible)throw new IOException("Device review required");Require(original,"before-handoff");
    string currentCid=Hash(Encoding.ASCII.GetBytes(terminal.Run("cat /sys/class/block/mmcblk0/device/cid").Trim()));if(currentCid!=cidSha)throw new IOException("Device identity changed");
@@ -236,14 +305,14 @@ namespace PhoenixSetup {
    string route=BootSlots.Entry("b",Review.Kernel,Review.Rootfs),entry=BootSlots.Entry("i",Review.Kernel,Review.Rootfs),startup=BootSlots.Startup(Review.Kernel,Review.Rootfs);
    foreach(string file in new[]{"stage1.sh","stage2.py","harvest.py","network-bridge.py","recovery.py","slots.py",Path.GetFileName(route),Path.GetFileName(entry)})if(Hash(terminal.ReadFile(usbMount+"/phoenix/"+file))!=Json.Sha(Path.Combine(payload,"phoenix",file)))throw new IOException("USB readback mismatch: "+file+". Prepare the current slot-aware USB payload.");
    if(Json.Sha(Path.Combine(payload,route))!=Json.Sha(Path.Combine(payload,entry)))throw new IOException("This payload is not a slot-aware Ethernet bootstrap USB");
-   if(!ignoreHashes&&Hash(terminal.ReadFile(Utility))!=UtilitySha)throw new IOException("Factory utility SHA differs. Review the supported-firmware policy before proceeding.");
+   RequireFactoryUtility(terminal.ReadFile(Utility));
    byte[] random=new byte[32];using(var rng=RandomNumberGenerator.Create())rng.GetBytes(random);string secret=BitConverter.ToString(random).Replace("-","").ToLowerInvariant();int subnet=1+random[0]%254;string deviceAddress="169.254."+subnet+".1",hostAddress="169.254."+subnet+".2";
    progress("Waiting for Windows to activate the RAM installer connection");bridgeAlias=new TemporaryIPv4(adapter,hostAddress,"255.255.255.252",folder,token);
    var network=new{version=1,device_ip=deviceAddress,host_ip=hostAddress,port=18991,token=secret,device_cid_sha256=cidSha};
    terminal.Run("printf '%s\\n' "+FactoryTerminal.Quote(Json.Write(network))+" > "+FactoryTerminal.Quote(usbMount+"/phoenix/setup-network.json")+" && sync",30,true);
-   var saved=new ResumeRecord{DeviceAddress=deviceAddress,HostAddress=hostAddress,Secret=secret,CidSha=cidSha,AdapterId=adapter.Id,AdapterMac=adapter.Mac,Review=Review,IgnoreHashes=ignoreHashes,SessionDirectory=Directory.GetParent(folder).FullName,State="handoff"};
+   var saved=new ResumeRecord{DeviceAddress=deviceAddress,HostAddress=hostAddress,Secret=secret,CidSha=cidSha,AdapterId=adapter.Id,AdapterMac=adapter.Mac,Review=Review,IgnoreHashes=true,SessionDirectory=Directory.GetParent(folder).FullName,State="handoff"};
    string resumePath=Path.Combine(folder,"resume.json");saved.Save(resumePath);
-   progress("Reconnect information saved. If the app closes, use Reconnect to temporary Alpine on tab 2.");
+   progress("Reconnect information saved. If the app closes, use Reconnect to setup environment on tab 2.");
    string writer="LD_PRELOAD= LD_LIBRARY_PATH=/lib:/usr/lib:/home/hybroad/lib "+Utility+" -env ";
    progress("Selecting the verified USB installer boot hook for kernel "+Review.Kernel+", root "+Review.Rootfs);var wanted=original.Copy();terminal.Run(writer+"RUNLEVEL 1");wanted.Set("RUNLEVEL","1");Require(wanted,"normal-fallback-selected");terminal.Run(writer+"STARTUP "+FactoryTerminal.Quote(startup));wanted.Set("STARTUP",startup);Require(wanted,"installer-ready");
    File.WriteAllText(Path.Combine(folder,"handoff.json"),Json.Write(new{STARTUP=startup,RUNLEVEL="1",KERNEL=Review.Kernel,ROOTFS=Review.Rootfs,cid_sha256=cidSha,device_ip=deviceAddress,host_ip=hostAddress,boot_hook_changed=true}));
@@ -253,7 +322,7 @@ namespace PhoenixSetup {
   }
   public void Reconnect(ResumeRecord saved,string resumePath,Func<Dictionary<string,object>,string> configuration,Action<Dictionary<string,object>> events,Func<string> recoveryKey,Func<Dictionary<string,object>,bool> retry=null){
    saved.VerifyAdapter(adapter);Review=saved.Review;cidSha=saved.CidSha;
-   progress("Restoring the saved PC address for temporary Alpine");
+   progress("Restoring the saved PC address for setup environment");
    bridgeAlias=new TemporaryIPv4(adapter,saved.HostAddress,"255.255.255.252",folder,token,true);
    ConnectInstaller(saved,30);
    MonitorInstaller(saved,resumePath,configuration,events,recoveryKey,true,retry);
@@ -262,7 +331,7 @@ namespace PhoenixSetup {
    saved.Validate();
    if(!String.Equals(adapter.Id,saved.AdapterId,StringComparison.OrdinalIgnoreCase))throw new IOException("Select the original PC Ethernet port for this recovery session");
    bridgeAlias=new TemporaryIPv4(adapter,saved.HostAddress,"255.255.255.252",folder,token,true);
-   progress("Verifying the temporary Alpine SSH host fingerprint");
+   progress("Verifying the setup environment SSH host fingerprint");
    string output=SshHostKey.Probe(saved.Failure.Access.address,token);
    RecoverySession.VerifyHostKey(output,saved.Failure.Access.host_fingerprint);
   }
@@ -272,7 +341,7 @@ namespace PhoenixSetup {
   void ConnectInstaller(ResumeRecord saved,int seconds){
    var watch=Stopwatch.StartNew();Exception last=null;
    while(watch.Elapsed.TotalSeconds<seconds){token.ThrowIfCancellationRequested();try{installer=DirectSocket.Connect(adapter,saved.HostAddress,saved.DeviceAddress,18991,2000,token);return;}catch(SocketException e){last=e;}catch(TimeoutException e){last=e;}if(token.WaitHandle.WaitOne(500))token.ThrowIfCancellationRequested();}
-   throw new IOException("Temporary Alpine is not answering. Keep the DVR powered on and the same direct cable connected; retry Reconnect on tab 2. Older USB environments may not support reconnect after their bridge stopped. "+(last==null?"":last.Message));
+   throw new IOException("Setup environment is not answering. Keep the DVR powered on and the same direct cable connected; retry Reconnect on tab 2. Older USB environments may not support reconnect after their bridge stopped. "+(last==null?"":last.Message));
   }
   public static void VerifySessionState(Dictionary<string,object> evt,ResumeRecord saved){
    if(!evt.ContainsKey("device_cid_sha256")||Convert.ToString(evt["device_cid_sha256"])!=saved.CidSha||!evt.ContainsKey("protocol_version")||Convert.ToInt32(evt["protocol_version"])!=2)throw new IOException("The RAM installer session identity differs. No configuration was sent.");
@@ -298,7 +367,7 @@ namespace PhoenixSetup {
      if(kind=="terminal-access"&&!slotsVerified)throw new IOException("Terminal access requires verified running firmware slots");
      if(kind=="need-storage"){if(!slotsVerified||!policy||configured)throw new IOException("Untrusted storage selection request");string value=configuration(evt);if(value==null)throw new OperationCanceledException();Send(wire,"PHOENIX_STORAGE "+Convert.ToBase64String(Encoding.UTF8.GetBytes(value)));continue;}
      if(kind=="need-retry"){if(!slotsVerified||retry==null)throw new IOException("Repair checkpoint requires the current app and verified slots");File.AppendAllText(Path.Combine(folder,"installer-events.log"),Json.Write(evt)+Environment.NewLine);Send(wire,RetryProtocol.Reply(evt,retry(evt)));if(RetryProtocol.ResetsConfiguration(evt))configured=false;continue;}
-     if(kind=="need-policy"){if(!slotsVerified||policy||configured||Convert.ToInt32(evt["protocol_version"])!=2)throw new IOException("Incompatible installer policy request or running slots not verified");Send(wire,"PHOENIX_POLICY "+Convert.ToBase64String(Encoding.UTF8.GetBytes(Json.Write(new{ignore_sha_mismatches=saved.IgnoreHashes}))));policy=true;}
+     if(kind=="need-policy"){if(!slotsVerified||policy||configured||Convert.ToInt32(evt["protocol_version"])!=2)throw new IOException("Incompatible installer policy request or running slots not verified");Send(wire,"PHOENIX_POLICY "+Convert.ToBase64String(Encoding.UTF8.GetBytes(Json.Write(new{target_file_policy="required-files",ignore_sha_mismatches=true}))));policy=true;}
      else if(kind=="need-recovery-key"){if(!slotsVerified||recoveryKey==null||Convert.ToInt32(evt["protocol_version"])!=2)throw new IOException("Recovery access requires verified running firmware slots");Send(wire,"PHOENIX_RECOVERY_KEY "+Convert.ToBase64String(Encoding.ASCII.GetBytes(recoveryKey())));}
      else if(kind=="need-config"){if(!policy||configured||!evt.ContainsKey("echo_disabled")||!Convert.ToBoolean(evt["echo_disabled"]))throw new IOException("Untrusted configuration request");string value=configuration(evt)??Json.Write(new{cancel=true});Send(wire,"PHOENIX_CONFIG "+Convert.ToBase64String(Encoding.UTF8.GetBytes(value)));value=null;configured=true;}
      else{File.AppendAllText(Path.Combine(folder,"installer-events.log"),Json.Write(evt)+Environment.NewLine);events(evt);}

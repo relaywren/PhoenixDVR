@@ -8,7 +8,7 @@ using System.Threading;
 namespace PhoenixSetup {
  // The Phoenix boot entry on the USB stick (phoenix/boot.txt and the bKR.txt file that the
  // DVR's STARTUP points at). After installation it starts Phoenix from the internal HDD; the
- // prepared stick's own entries start the temporary Alpine environment (installer/recovery).
+ // prepared stick's own entries start the setup environment environment (installer/recovery).
  // Copies are kept on this PC and on the stick itself (phoenix/phoenix-boot/) so a stick can
  // be rebuilt, or switched between recovery and Phoenix, without the DVR.
  public static class UsbBoot {
@@ -89,7 +89,7 @@ namespace PhoenixSetup {
     string source=Usb.Resolve(bundle,f.Path);if(Json.Sha(source)!=f.Sha256)throw new InvalidDataException("Payload checksum mismatch: "+f.Path);
     Write(Usb.Resolve(root,f.Path),File.ReadAllText(source,Encoding.ASCII));
    }
-   return "The stick now starts the recovery environment (temporary Alpine). Choose Change bootup > Boot Phoenix to switch back.";
+   return "The stick now starts the recovery environment (setup environment). Choose Change bootup > Boot Phoenix to switch back.";
   }
 
   // Phoenix: the entries kept on the stick, else the copy saved on this PC.

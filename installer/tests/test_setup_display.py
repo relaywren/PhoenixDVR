@@ -1,11 +1,13 @@
 import importlib.util
 import http.client
 import json
+import shlex
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 import threading
+import time
 from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -15,6 +17,44 @@ import stage2
 
 
 class DisplayTests(unittest.TestCase):
+ def test_shell_cursor_queries_and_line_editing_are_not_printed(self):
+  replies=[];screen=setup_display.TerminalScreen(replies.append)
+  screen.feed(b'phoenix-setup# \x1b[')
+  self.assertEqual(screen.feed(b'6n'), 'phoenix-setup#')
+  self.assertEqual(replies,[b'\x1b[1;16R'])
+  self.assertEqual(screen.feed(b'ls\r\nfile\r\nphoenix-setup# cd /mnt/\x1b[4D\x1b[Jtmp/'),
+                   'phoenix-setup# ls\nfile\nphoenix-setup# cd /tmp/')
+  self.assertNotIn('[6n',screen.feed(b'\x1b[6n'))
+ def test_terminal_decodes_split_utf8_and_handles_erase_and_backspace(self):
+  screen=setup_display.TerminalScreen(lambda reply:None)
+  self.assertEqual(screen.feed(b'caf\xc3'),'caf')
+  self.assertEqual(screen.feed(b'\xa9'),'caf\u00e9')
+  self.assertEqual(screen.feed(b'\rnew\x1b[K'),'new')
+  self.assertEqual(screen.feed(b'X\bY'),'newY')
+  self.assertEqual(screen.feed(b'\x1b[2J\x1b[H\x1b[31mOK\x1b[0m'),'OK')
+ def test_terminal_consumes_title_sequences_and_bounds_scrollback(self):
+  screen=setup_display.TerminalScreen(lambda reply:None)
+  self.assertEqual(screen.feed(b'\x1b]0;hidden title\x1b\\visible'),'visible')
+  for i in range(1000):screen.feed(b'\r\nline')
+  self.assertLessEqual(len(screen.history),200)
+  self.assertLessEqual(len(screen.feed(b'')),24000)
+ @unittest.skipUnless(sys.platform.startswith('linux'),'Linux PTY required')
+ def test_real_pty_shell_can_query_cursor_without_leaking_control_codes(self):
+  terminal=setup_display.Terminal(True)
+  try:
+   # Exercise the actual reader/reply path with the PTY in raw mode, as ash
+   # uses it during line editing. Preserve/restore tty settings afterwards.
+   code="import os,tty,termios; saved=termios.tcgetattr(0); tty.setraw(0); os.write(1,b'\\x1b[6n'); reply=b''\nwhile not reply.endswith(b'R'): reply+=os.read(0,1)\ntermios.tcsetattr(0,termios.TCSANOW,saved); print('REPLY:'+reply.hex()+':END',flush=True)"
+   terminal.send((shlex.quote(sys.executable)+' -c '+shlex.quote(code)+'\n').encode())
+   deadline=time.monotonic()+5
+   while time.monotonic()<deadline:
+    if 'REPLY:1b5b' in terminal.output:break
+    time.sleep(.02)
+   # The response is a valid cursor-position report and is consumed when
+   # printed back by the command; no bare CSI text reaches the screen.
+   self.assertRegex(terminal.output,r'REPLY:1b5b(?:3[0-9])+3b(?:3[0-9])+52:END')
+   self.assertNotIn('[6n',terminal.output.split('REPLY:')[-1])
+  finally:terminal.close()
  def http_request(self,terminal,host,token,path='/input',body=b'whoami\n'):
   server=setup_display.ThreadingHTTPServer(('127.0.0.1',0),setup_display.handler(terminal,'a'*64))
   worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
@@ -88,6 +128,17 @@ class DisplayTests(unittest.TestCase):
  def test_status_screen_does_not_interpret_status_as_html(self):
   self.assertIn('.textContent=s.message',setup_display.PAGE)
   self.assertNotIn('innerHTML',setup_display.PAGE)
+ def test_completion_message_and_phoenix_palette(self):
+  with tempfile.TemporaryDirectory() as folder,patch.object(setup_display,'STATUS',Path(folder)/'status.json'):
+   setup_display.report('complete','Old completion details')
+   value=json.loads(setup_display.STATUS.read_text())
+   self.assertEqual(value['phase'],'Installation is complete!')
+   self.assertIn('USB stick must remain',value['message'])
+   self.assertIn('power off the DVR',value['message'])
+  self.assertIn('#120d0b',setup_display.PAGE)
+  self.assertIn('#f5b731',setup_display.PAGE)
+  self.assertNotIn('Keep the DVR switched on',setup_display.PAGE)
+  self.assertNotIn('temporary Alpine',setup_display.PAGE)
  def test_optional_display_skips_when_disabled(self):
   with patch.object(Path,'exists',return_value=True),patch.object(setup_display.shutil,'copyfile') as copy:
    setup_display.start(Path('package'),[],{},False);copy.assert_not_called()

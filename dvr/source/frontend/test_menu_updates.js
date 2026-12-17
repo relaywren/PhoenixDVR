@@ -61,4 +61,11 @@ state = { ...state, update_busy: false, status: 'GitHub did not respond in time.
 fast();
 assert.match(element('metaStatus').textContent, /did not respond/);
 assert.equal(element('metaStatus').className, '');
-console.log('Update menu progress, completion, download and timeout polling passed.');
+state = { ...state, page: 'timeshift-custom', title: 'CUSTOM BUFFER SIZE',
+    rows: ['Save buffer size: 5 GB'], status: 'Maximum: 5 GB.' };
+fast();
+state = { ...state, rows: ['Save buffer size: 3 GB'], status: 'Maximum: 3 GB.' };
+slow(); // Available space can change without a key/revision change.
+assert.equal(element('list').children[0].children[0].textContent, 'Save buffer size: 3 GB');
+assert.equal(element('metaStatus').textContent, 'Maximum: 3 GB.');
+console.log('Update progress/results and timeshift free-space refresh polling passed.');

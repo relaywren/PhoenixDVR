@@ -61,6 +61,7 @@ def copy_boot_overlay(source, root):
 
 
 def fingerprint_files(manifest, root, ignore_mismatch=False, replacements=None):
+    """Resolve required files. Reference hashes/legacy override do not gate firmware."""
     result = []
     for line in Path(manifest).read_text().splitlines():
         if not line.strip() or line.startswith('#'):
@@ -70,9 +71,9 @@ def fingerprint_files(manifest, root, ignore_mismatch=False, replacements=None):
             raise ValueError('Unimplemented vendor-link manifest record')
         relative = (replacements or {}).get(relative,relative)
         path = Path(root)/relative
+        if Path(relative).is_absolute() or '..' in Path(relative).parts or not path.resolve().is_relative_to(Path(root).resolve()):
+            raise ValueError('Target dependency escapes its source directory: '+relative)
         if not path.is_file(): raise ValueError('Required target dependency is missing: '+relative)
-        if expected != 'PRESENT' and sha(path) != expected and not ignore_mismatch:
-            raise ValueError('Target dependency differs: ' + relative)
         result.append((path, relative))
     return result
 
@@ -95,11 +96,7 @@ def dependencies(package, vendor, fonts, ko, ignore_mismatch=False):
         browser_files.append((source, source.relative_to(browser).as_posix()))
     for font in catalog['downloads']['fonts']:
         if not (Path(fonts)/font['name']).is_file(): raise ValueError('Target font is missing: '+font['name'])
-        if sha(Path(fonts)/font['name']) != font['sha256'] and not ignore_mismatch:
-            raise ValueError('Target font differs: ' + font['name'])
     if not Path(ko).is_file(): raise ValueError('Target kernel module is missing')
-    if sha(ko) != catalog['target_firmware']['module_sha256'] and not ignore_mismatch:
-        raise ValueError('Target kernel module differs')
     return files, browser_files, catalog
 
 
@@ -236,7 +233,7 @@ def prepare(args):
     renderer.render(layout, model, sectors, part, args.hostname, args.band_plan, args.timezone, storage=storage)
     shutil.copytree(layout/'hdd/alpine-system', system, dirs_exist_ok=True)
     shutil.copytree(layout/'rootfs', root, dirs_exist_ok=True)
-    (root/'etc/phoenix/firmware-policy').write_text('RELAXED_VENDOR_HASHES_V1\n' if getattr(args,'ignore_target_shas',False) else 'STRICT_VENDOR_HASHES_V1\n')
+    (root/'etc/phoenix/firmware-policy').write_text('REQUIRED_FIRMWARE_FILES_V1\n')
     data = system/'data'; runtime = data/'nexus-loader-test-v1'
     copy_verified(vendor_files, runtime)
     copy_verified(browser_files, runtime/'opt/chromium')
@@ -293,7 +290,7 @@ def prepare(args):
     with tarfile.open(archive, 'w:gz', format=tarfile.GNU_FORMAT, compresslevel=6) as bundle: bundle.add(root, arcname='.')
     archive.chmod(0o600)
     critical = sorted(p.relative_to(system).as_posix() for p in system.rglob('*') if p.is_file() and not p.is_symlink())
-    ready = {'state':'ready','fresh_setup':getattr(args,'fresh_setup',False),'ignore_target_shas':getattr(args,'ignore_target_shas',False),'ssh_host_fingerprint':fingerprint,'package_id':manifest['id'],'disk_model':''.join(model.split()),
+    ready = {'state':'ready','fresh_setup':getattr(args,'fresh_setup',False),'firmware_policy':'required-files','ssh_host_fingerprint':fingerprint,'package_id':manifest['id'],'disk_model':''.join(model.split()),
              'disk_sectors':sectors,'part_sectors':part,'storage':storage,'files':{p:sha(system/p) for p in critical}}
     (output/'candidate.json').write_text(json.dumps(ready,indent=2)+'\n')
     shutil.rmtree(root); shutil.rmtree(layout)
@@ -317,7 +314,7 @@ def main():
     parser.add_argument('--allowed', help='Fixed allowed networks; by default follow the runtime Ethernet LAN')
     parser.add_argument('--tvh-user', default='admin')
     parser.add_argument('--seed-port', type=int, default=19981)
-    parser.add_argument('--ignore-target-shas', action='store_true', help='Ignore known target firmware SHA mismatches - Proceed at your own risk! Package and copy hashes stay enforced.')
+    parser.add_argument('--ignore-target-shas', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--fresh-setup', action='store_true', help='Archive settings at activation, keep recordings, and return to Welcome')
     parser.add_argument('--validate-only', action='store_true')
     args = parser.parse_args()
