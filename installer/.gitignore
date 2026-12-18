@@ -1,0 +1,13 @@
+build/
+baseline/
+inputs/
+__pycache__/
+*.pyc
+*.rx.log
+*.events.jsonl
+dist/
+# Update signing keys live outside the source tree; never commit them.
+phoenix-release-keys/
+*private*key*.json
+*.pem
+*.key
