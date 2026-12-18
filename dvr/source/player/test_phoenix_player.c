@@ -2,6 +2,7 @@
  * trick-speed ladder, with the vendor API replaced by fakes. No hardware.
  *   gcc -std=c11 -Wall -Wextra -Werror -UNDEBUG -o test-phoenix-player test_phoenix_player.c && ./test-phoenix-player */
 #define PHOENIX_PLAYER_HOST_TEST 1
+#define PHOENIX_HDMI_AUDIO_FILE "test-hdmi-audio.txt"
 #define main player_main
 #include "phoenix-player.c"
 #undef main
@@ -13,6 +14,24 @@
 static U fake_pos, fake_first, fake_last, fake_state = NEXUS_PlaybackState_ePlaying;
 static int fake_rate = 1000, seeks, last_seek = -1, tricks, last_trick, plays, pauses, reject_trick;
 static U fake_audio[WORDS(NEXUS_SimpleAudioDecoderSettings)];
+static U fake_route[NxClient_AudioSettings_SIZE / 4];
+static int route_get_error, route_reject, route_sets, route_gets;
+
+int NxClient_GetAudioSettings(void *p) {
+    route_gets++;
+    if (route_get_error) return route_get_error;
+    memcpy(p, fake_route, sizeof fake_route); return 0;
+}
+int NxClient_SetAudioSettings(const void *p) {
+    const U *settings = p;
+    route_sets++;
+    if (route_reject) { route_reject--; fake_route[0]++; return 33554432; }
+    assert(settings[0] == fake_route[0]);
+    for (unsigned i = 0; i < sizeof fake_route / sizeof *fake_route; i++)
+        if (i != NxClient_AudioSettings__hdmi__outputMode / 4) assert(settings[i] == fake_route[i]);
+    memcpy(fake_route, p, sizeof fake_route); fake_route[0]++;
+    return 0;
+}
 
 /* Fakes for every vendor function the player links against. */
 void NxClient_GetDefaultJoinSettings(void *p) { memset(p, 0, NxClient_JoinSettings_SIZE); }
@@ -106,6 +125,32 @@ static void put_section(unsigned char *q, unsigned pid, const unsigned char *sec
 
 int main(void)
 {
+    unlink(PHOENIX_HDMI_AUDIO_FILE);
+    assert(phoenix_audio_preference() == NxClient_AudioOutputMode_ePcm);
+    FILE *mode_file = fopen(PHOENIX_HDMI_AUDIO_FILE, "w"); assert(mode_file);
+    fputs("dolby\n", mode_file); fclose(mode_file);
+    assert(phoenix_audio_preference() == NxClient_AudioOutputMode_eAuto);
+    unlink(PHOENIX_HDMI_AUDIO_FILE);
+    assert(volumes[0] == 0 && volumes[1] == 20972 && volumes[10] == 2097152);
+    assert(volumes[15] == 4718592 && volumes[20] == 0x800000);
+    for (unsigned i = 0; i < sizeof fake_route / sizeof *fake_route; i++) fake_route[i] = i + 1;
+    fake_route[NxClient_AudioSettings__hdmi__outputMode / 4] = NxClient_AudioOutputMode_eAuto;
+    route_reject = 1;
+    assert(!phoenix_audio_route(NxClient_GetAudioSettings, NxClient_SetAudioSettings, NxClient_AudioOutputMode_ePcm));
+    assert(route_sets == 2 && fake_route[NxClient_AudioSettings__hdmi__outputMode / 4] == NxClient_AudioOutputMode_ePcm);
+    assert(!phoenix_audio_route(NxClient_GetAudioSettings, NxClient_SetAudioSettings, NxClient_AudioOutputMode_ePcm) && route_sets == 2);
+    route_get_error = 7;
+    assert(phoenix_audio_route(NxClient_GetAudioSettings, NxClient_SetAudioSettings, NxClient_AudioOutputMode_ePcm) == 7 && route_sets == 2);
+    route_get_error = 0;
+    assert(phoenix_audio_route(NULL, NxClient_SetAudioSettings, NxClient_AudioOutputMode_ePcm) == -1);
+    fake_route[NxClient_AudioSettings__hdmi__outputMode / 4] = NxClient_AudioOutputMode_eAuto;
+    route_reject = 3;
+    assert(phoenix_audio_route(NxClient_GetAudioSettings, NxClient_SetAudioSettings, NxClient_AudioOutputMode_ePcm) == 33554432);
+    assert(route_sets == 5);
+    fake_route[NxClient_AudioSettings__hdmi__outputMode / 4] = NxClient_AudioOutputMode_ePcm;
+    assert(!phoenix_audio_route(NxClient_GetAudioSettings, NxClient_SetAudioSettings, NxClient_AudioOutputMode_eAuto));
+    assert(fake_route[NxClient_AudioSettings__hdmi__outputMode / 4] == NxClient_AudioOutputMode_eAuto);
+    puts("PASS HDMI PCM routing: preserves gain/other outputs, retries sequence races, bounds errors");
     /* Probe: PAT -> PMT 0x100: H.264 0x101, MPEG 0x102, AC-3 audio description 0x103. */
     static unsigned char ts[188 * 4];
     static const unsigned char pat[] = { 0x00, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0x12, 0x34, 0xe1, 0x00, 0, 0, 0, 0 };
@@ -186,7 +231,14 @@ int main(void)
     assert(vol_level == 18 && matrix[0] == volumes[18] && matrix[1] == 0 && matrix[9] == volumes[18]);
     handle_key(0x13); assert(vol_muted && AT8(fake_audio, ADEC_MUTED) == 1 && AT8(fake_audio, ADEC_PART + ADEC_MUTED) == 1);
     handle_key(0x11); assert(!vol_muted && vol_level == 19);
-    puts("PASS volume keys: 2 dB steps on all decoder outputs, mute toggle");
+    puts("PASS volume keys: shared curve on all decoder outputs, mute toggle");
+    int saved_volume = vol_level, saved_tick = vol_tick;
+    audio_mode = NxClient_AudioOutputMode_eAuto;
+    volume_change(-1);
+    assert(vol_level == saved_volume && vol_tick == saved_tick);
+    assert(!volume_apply() && fake_audio[ADEC_MATRIX / 4] == 0x800000 && !AT8(fake_audio, ADEC_MUTED));
+    audio_mode = NxClient_AudioOutputMode_ePcm;
+    puts("PASS passthrough: TV owns volume, PCM level retained, decoder unity/unmuted");
 
     /* End of a recording: looping over the last second still finishes after END_HOLD_MS. */
     struct status es = { .pos = 99000, .first = 0, .last = 100000 };

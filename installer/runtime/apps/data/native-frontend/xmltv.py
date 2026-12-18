@@ -20,6 +20,103 @@ REGIONS = ('Adelaide', 'Brisbane', 'Canberra', 'Darwin', 'Hobart', 'Melbourne', 
 MODES = ('off', 'supplement', 'only')
 MODE_NAMES = {'off': 'Aerial EPG only', 'supplement': 'XMLTV + aerial fallback', 'only': 'XMLTV only'}
 MAX_XML = 32 * 1024 * 1024
+XMLTV_NET_REGIONS = (
+    ('Adelaide', 'Adelaide'), ('Albany', 'Albany'), ('Albury / Wodonga', 'Albury_Wodonga'),
+    ('Ballarat', 'Ballarat'), ('Bendigo', 'Bendigo'), ('Brisbane', 'Brisbane'),
+    ('Broken Hill', 'Broken_Hill'), ('Bunbury', 'Bunbury'), ('Cairns', 'Cairns'),
+    ('Canberra', 'Canberra'), ('Central Coast NSW', 'Central_Coast'),
+    ('Coffs Harbour', 'Coffs_Harbour'), ('Darwin', 'Darwin'), ('Geelong', 'Geelong'),
+    ('Gippsland', 'Gippsland'), ('Gold Coast', 'Goldcoast'), ('Griffith', 'Griffith'),
+    ('Hobart', 'Hobart'), ('Jurien Bay', 'Jurien_Bay'), ('Launceston', 'Launceston'),
+    ('Lismore', 'Lismore'), ('Mackay', 'Mackay'), ('Mandurah', 'Mandurah'),
+    ('Melbourne', 'Melbourne'), ('Mildura / Sunraysia', 'Mildura_Sunraysia'),
+    ('Newcastle', 'Newcastle'), ('NSW Regional', 'Remote_Central'),
+    ('NT Regional', 'NT_Regional'), ('Orange', 'Orange_Dubbo'), ('Perth', 'Perth'),
+    ('Port Augusta', 'Port_Augusta'), ('Renmark', 'Renmark'), ('Riverland', 'Riverland'),
+    ('QLD Regional', 'QLD_Regional'), ('Rockhampton', 'Rockhampton'),
+    ('S.A. Regional', 'SA_Regional'), ('Shepparton', 'Shepparton'),
+    ('South Coast NSW', 'South_Coast'), ('South East S.A.', 'South_East_SA'),
+    ('Spencer Gulf', 'Spencer_Gulf'), ('Sunshine Coast', 'Sunshine_Coast'),
+    ('Sydney', 'Sydney'), ('Tamworth', 'Tamworth'),
+    ('Taree / Port Macquarie', 'Taree_Port_Macquarie'),
+    ('Tasmania Regional', 'TAS_Regional'), ('Toowoomba', 'Toowoomba'),
+    ('Townsville', 'Townsville'), ('W.A. Regional', 'WA_Regional'),
+    ('Wagga Wagga', 'Wagga_Wagga'), ('Wide Bay', 'Wide_Bay'), ('Wollongong', 'Wollongong'))
+EXTRA_FEEDS = {'xmltv-net-' + filename.casefold():
+    (label + ' (XMLTV.net)', 'https://xmltv.net/xml_files/' + filename + '.xml')
+    for label, filename in XMLTV_NET_REGIONS}
+REGION_WORDS = {n.casefold() for n in REGIONS} | {'vic', 'victoria', 'nsw', 'qld',
+    'queensland', 'sa', 'wa', 'nt', 'tas', 'tasmania', 'act', 'australia'}
+
+
+def feed_label(address):
+    for label, feed in EXTRA_FEEDS.values():
+        if address == feed:
+            return label
+    if address.startswith(INDEX):
+        return address[len(INDEX):].removesuffix('/epg.xml')
+    return urllib.parse.urlsplit(address).hostname or 'Not selected'
+
+
+def channel_number(value):
+    value = str(value)
+    if re.fullmatch(r'[0-9]+(?:\.0+)?', value):
+        number = int(value.split('.')[0])
+        return str(number) if number > 0 else None
+    return None
+
+
+def channel_name(value):
+    words = re.findall(r'[^\W_]+', value.casefold())
+    while words and words[-1] in REGION_WORDS:
+        words.pop()
+    return ''.join(words)
+
+
+def match_channels(channels, tree, catalogue, manual):
+    numbers, names, normalized = {}, {}, {}
+    for element in tree.findall('channel'):
+        key = element.get('id')
+        for lcn in element.findall('lcn'):
+            number = channel_number(lcn.text)
+            if number:
+                numbers.setdefault(number, set()).add(key)
+        for name in catalogue[key]:
+            names.setdefault(name.casefold(), set()).add(key)
+            normalized.setdefault(channel_name(name), set()).add(key)
+    chosen, details = {}, {}
+    for channel in channels:
+        if not channel.get('enabled', True):
+            continue
+        uuid = channel['uuid']
+        key, method = manual.get(uuid), 'manual'
+        if key is None:
+            candidates = numbers.get(channel_number(channel.get('number')), set())
+            key, method = None, 'unmatched'
+            if len(candidates) == 1:
+                key, method = next(iter(candidates)), 'lcn'
+            else:
+                for lookup, name, kind in ((names, channel.get('name', '').casefold(), 'name'),
+                        (normalized, channel_name(channel.get('name', '')), 'normalized_name')):
+                    matches = lookup.get(name, set())
+                    if candidates:
+                        matches = matches & candidates
+                    if len(matches) == 1:
+                        key, method = next(iter(matches)), kind
+                        break
+                    if matches:
+                        method = 'ambiguous'
+                if not key and len(candidates) > 1:
+                    method = 'ambiguous'
+        elif key == '':
+            method = 'excluded'
+        elif key not in catalogue:
+            method = 'manual_missing'
+        if key in catalogue:
+            chosen[uuid] = key
+        details[uuid] = {'name': channel.get('name', ''), 'number': channel.get('number'),
+                         'source': chosen.get(uuid), 'method': method}
+    return chosen, details
 
 
 def read(path, default):
@@ -154,6 +251,8 @@ class Importer:
         self.journal = store.base/'xmltv-managed.json'
 
     def save_node(self, **node):
+        node.pop('module_type', None)
+        node.pop('module_name', None)
         result = self.api.call('idnode/save', {'node': json.dumps(node)}, post=True)
         if result.get('error'):
             raise RuntimeError('Tvheadend rejected EPG configuration')
@@ -165,6 +264,44 @@ class Importer:
             values = {p['id']: p.get('value', p.get('default')) for p in entry['params']}
             result.append(dict(values, uuid=module['uuid']))
         return result
+
+    @staticmethod
+    def module_snapshot(module, fields):
+        return dict({k: module[k] for k in fields}, module_type=module['type'],
+                    module_name=module['name'])
+
+    def reconcile_modules(self, state, modules):
+        """Module UUIDs change on backend restart; match stable type/name instead."""
+        current = {m['uuid']: m for m in modules}
+        orphaned = []
+
+        def rebind(node, external=False):
+            identity = (node.get('module_type'), node.get('module_name'))
+            matches = [m for m in modules if (m.get('type'), m.get('name')) == identity]
+            if identity == (None, None):
+                matches = [current[node['uuid']]] if node['uuid'] in current else []
+                if external and not matches:
+                    matches = [m for m in modules if m.get('type') == 'External' and m.get('name') == 'XMLTV']
+            if len(matches) != 1:
+                orphaned.append(node)
+                return None
+            module = matches[0]
+            return dict(node, uuid=module['uuid'], module_type=module['type'], module_name=module['name'])
+
+        state['ota'] = [result for node in state.get('ota', []) if (result := rebind(node))]
+        if state.get('xmltv'):
+            state['xmltv'] = rebind(state['xmltv'], external=True)
+        known = {n['uuid'] for n in state['ota']}
+        state['ota'] += [self.module_snapshot(m, ('uuid', 'enabled')) for m in modules
+                         if m.get('type') == 'Over-the-air' and m['uuid'] not in known]
+        if orphaned:
+            path = self.store.base/'xmltv-orphaned-modules.json'
+            archive = read(path, [])
+            for node in orphaned:
+                if node not in archive:
+                    archive.append(node)
+            write(path, archive)
+        write(self.journal, state)
 
     def restore(self, state, channels=True):
         for node in state.get('ota', []):
@@ -184,6 +321,9 @@ class Importer:
     def run_once(self):
         config = self.store.config()
         state = read(self.journal, {})
+        modules = self.modules() if state or config['mode'] != 'off' else []
+        if state:
+            self.reconcile_modules(state, modules)
         if config['mode'] == 'off':
             if state:
                 self.restore(state)
@@ -193,33 +333,18 @@ class Importer:
             self.restore(state, channels=False)
         # Validate the complete response before changing the working EPG configuration.
         tree, catalogue = parse_feed(self.retrieve(config['url'], MAX_XML))
-        modules = self.modules()
         external = next((m for m in modules if m.get('type') == 'External' and m.get('name') == 'XMLTV'), None)
         if not external:
             raise RuntimeError('External XMLTV grabber is unavailable')
         if not state:
-            state = {'xmltv': {k: external[k] for k in ('uuid', 'enabled', 'priority')},
-                     'ota': [{k: m[k] for k in ('uuid', 'enabled')} for m in modules
+            state = {'xmltv': self.module_snapshot(external, ('uuid', 'enabled', 'priority')),
+                     'ota': [self.module_snapshot(m, ('uuid', 'enabled')) for m in modules
                              if m.get('type') == 'Over-the-air'], 'channels': [], 'sources': []}
             write(self.journal, state)  # Persist restoration data before any mutation.
         priority = max([int(m.get('priority', 0)) for m in modules if m.get('type') == 'Over-the-air'] + [0]) + 1
         self.save_node(uuid=external['uuid'], enabled=True, priority=priority)
         channels = self.api.rows('channel/grid')
-        # Exact, case-insensitive names only; ambiguous matches need explicit selection.
-        lookup = {}
-        for key, names in catalogue.items():
-            for name in set(n.casefold() for n in names):
-                lookup.setdefault(name, set()).add(key)
-        chosen = {}
-        for channel in channels:
-            if not channel.get('enabled', True):
-                continue
-            key = config['mapping'].get(channel['uuid'])
-            if key is None:
-                matches = lookup.get(channel.get('name', '').casefold(), set())
-                key = next(iter(matches)) if len(matches) == 1 else ''
-            if key in catalogue:
-                chosen[channel['uuid']] = key
+        chosen, details = match_channels(channels, tree, catalogue, config['mapping'])
         selected = set(chosen.values())
         has_programmes = any(p.get('channel') in selected for p in tree.findall('programme'))
         if not chosen or not has_programmes:
@@ -277,7 +402,9 @@ class Importer:
         else:
             self.restore(state, channels=False)
         write(self.store.base/'xmltv-catalogue.json', catalogue)
-        return {'message': 'XMLTV refreshed', 'mapped': len(chosen), 'feed_channels': len(catalogue),
+        return {'message': 'XMLTV refreshed: %d/%d channels mapped' % (len(chosen), len(details)),
+                'mapped': len(chosen), 'total_channels': len(details), 'channel_mappings': details,
+                'feed_channels': len(catalogue),
                 'last_success': time.time(), 'url': config['url']}
 
     def loop(self, stop):

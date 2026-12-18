@@ -85,7 +85,7 @@ network pairing metadata is written and read back privately. A final environment
 check precedes the one reboot request. No eMMC partition is formatted or used to
 stage payloads. The authenticated RAM bridge, retry, storage and configuration
 code is unchanged. The reviewed companion payload is pinned by SHA-256; its setup-display scripts
-include the learning3 terminal fix over the original build44 DVR images.
+include the terminal fixes and the accepted build50 DVR application code.
 
 Cancellation before reboot leaves stock running with the reviewed USB route
 selected. Cancellation after reboot stops PC monitoring and preserves the saved

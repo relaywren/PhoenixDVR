@@ -211,6 +211,7 @@ RESUME_MIN_MS = 30000          # closer to the start than this: start from the b
 RESUME_END_MS = 60000          # closer to the end than this: treat as watched
 # Remote volume key NEC words, "up,down,mute" in hex as logged by PLAYER_IR CODE=.
 VOLUME_KEYS = Path('/mnt/recording-disk/phoenix-pvr/settings/volume-keys')
+DEFAULT_VOLUME_KEYS = 'fd02fb04,fc03fb04,f609fb04'
 VOLUME_KEYS_FORMAT = re.compile(r'^[0-9A-Fa-f]{0,8},[0-9A-Fa-f]{0,8},[0-9A-Fa-f]{0,8}$')
 # Settings for the next player launch (resume point, duration), set by the Controller.
 PLAYER_EXTRA_ENV = {}
@@ -246,9 +247,35 @@ def save_positions(data, path=None):
 def volume_keys(path=None):
     try:
         value = (path or VOLUME_KEYS).read_text().strip()
+    except FileNotFoundError:
+        return DEFAULT_VOLUME_KEYS
     except OSError:
         return ''
     return value if VOLUME_KEYS_FORMAT.fullmatch(value) else ''
+
+
+def sync_volume_keys(root=None):
+    """Give the live decoder the same validated mapping as the recording player."""
+    path = (root or ROOT)/'tmp/volume-keys'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix('.new')
+    temporary.write_text(volume_keys() + '\n')
+    temporary.replace(path)
+
+
+def sync_audio_mode(settings, root=None):
+    path = (root or ROOT)/'tmp/hdmi-audio'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix('.new')
+    temporary.write_text(settings.hdmi_audio + '\n')
+    temporary.replace(path)
+
+
+def player_audio_mode():
+    try:
+        return 'dolby' if (ROOT/'tmp/hdmi-audio').read_text().strip() == 'dolby' else 'pcm'
+    except OSError:
+        return 'pcm'
 
 
 class Controller:
@@ -279,6 +306,7 @@ class Controller:
         self.resume_due = bool(menu.viewing.data.get('live'))
         self.resume_retry = 0.0
         self.guide = epg.Guide(menu.api)
+        self.menu.buffer_channel = self._buffer_channel
         self.positions_file = None   # resume positions (None: POSITIONS)
         self.resume_ms = 0           # start point chosen on the resume page
         self.last_status = None      # last player status seen, saved as the resume point
@@ -515,10 +543,14 @@ class Controller:
         with self.lock:
             m = self.menu
             if (self.standby or revision != self.revision or (self.pending is not None and not self.overlay)
-                    or m.page != 'recordings' or not m.items):
+                    or m.page not in ('recordings', 'scheduled') or not m.items):
                 return self._view()
             item = m.items[m.selection][1]
             if not isinstance(item, dict) or not native.UUID.fullmatch(str(item.get('uuid', ''))):
+                return self._view()
+            if m.page == 'scheduled':
+                m.recording_options.delete(m, item)
+                self.revision += 1
                 return self._view()
             if self.pending is not None and self.pending[0] == '/dvrfile/' + item['uuid']:
                 m.message = 'Stop playback first to delete this recording'
@@ -581,6 +613,15 @@ class Controller:
         m.refresh()
         m.selection = next((i for i, row in enumerate(m.items) if row[1] == 'guide'), 0)
         m.enter('guide')
+
+    def _buffer_channel(self):
+        ts = self.timeshift
+        stream = getattr(ts, 'stream', None)
+        if stream and ts.running(stream):
+            match = CHANNEL_PATH.match(stream)
+            if match:
+                return match.group(1)
+        return None
 
     def _channels(self):
         try:
@@ -784,6 +825,16 @@ class Controller:
                 'rows': [text(x[0]) for x in m.items[start:start + ROWS]],
                 'selected': m.selection - start, 'status': text(status),
                 'playback': self.pending is not None, 'clock': clock()}
+        if m.page == 'scheduled':
+            view['schedule_tabs'] = ['Upcoming Recordings', 'Series Recordings']
+            view['schedule_tab'] = m.schedule_tab
+        if m.page == 'guide':
+            view['guide_channel'] = m.guide_focus_channel
+            view['guide_entry'] = m.guide_entry
+        if m.page.startswith('recording-'):
+            view['status'] = text(status, 240)
+        if m.page == 'recording-choice':
+            view['choice_position'], view['choice_count'] = m.selection + 1, len(m.items)
         if m.page == 'updates':
             view['update_busy'] = m.update_settings.is_active()
         if self.pending is not None and self.overlay:
@@ -793,11 +844,14 @@ class Controller:
             view['icons'] = [epg.image(x[1].get('icon_public_url') or x[1].get('icon'))
                              if isinstance(x[1], dict) else '' for x in m.items[start:start + ROWS]]
         if self.pending is not None:
-            status = read_player_status()
+            direct_tuner = self.live_source == 'tuner' and self.live_mode == 'relay'
+            status = None if direct_tuner else read_player_status()
             if status and status.get('state') in (1, 2):
                 self.last_status = status
             view['playing'] = dict(self.playing or {}, player=status,
                                    indexed=self.pending[2] is not None)
+            if direct_tuner:
+                view['playing']['volume'] = read_player_status(ROOT/'tmp/live-volume')
             if self.timeshift is not None and view['playing'].get('live'):
                 # Seconds of live TV in the pause buffer (None until it has started).
                 view['playing']['buffer'] = self.timeshift.buffered()
@@ -830,19 +884,26 @@ class Controller:
                 self.revision += 1
                 return self._view()
             if self.setup is not None and self.setup.view() is not None:
-                if cmd == 'OK':
-                    self.setup.action()
-                    self.revision += 1
+                self.setup.action(cmd)
+                self.revision += 1
                 return self._view()
             watch, replaced = None, False
+            audio_before = self.menu.viewing.hdmi_audio
             try:
                 if self._delete(cmd):
                     self.revision += 1
                     return self._view()
                 watch = self._guide_watch(cmd) or self._resume(cmd)
                 stream = watch[0] if watch else self.menu.command(cmd)
+                if self.menu.viewing.hdmi_audio != audio_before:
+                    try:
+                        sync_audio_mode(self.menu.viewing)
+                    except OSError:
+                        self.menu.viewing.save(hdmi_audio=audio_before)
+                        self.menu.refresh()
+                        raise
             except Exception as exc:
-                self.menu.message = (str(exc) if self.menu.page.startswith(('epg-', 'timeshift-')) and isinstance(exc, ValueError)
+                self.menu.message = (str(exc) if self.menu.page.startswith(('epg-', 'timeshift-', 'recording-')) and isinstance(exc, ValueError)
                                      else 'Error ' + type(exc).__name__ + ' - check log')
                 print('FRONTEND_ACTION_ERROR', type(exc).__name__, str(exc), flush=True)
             else:
@@ -978,6 +1039,16 @@ class Controller:
         if not native.UUID.fullmatch(uuid) or not status or 'pos' not in status:
             return
         pos, duration = status['pos'], int(playing.get('duration') or 0) * 1000
+        if duration and pos >= RESUME_MIN_MS and pos > duration - RESUME_END_MS:
+            # Local indexed playback bypasses TVH's HTTP playback tracking.
+            # Its playcount setter arms the profile's played-file removal timer.
+            try:
+                entry = next((r for r in self.menu.api.rows('dvr/entry/grid_finished') if r['uuid'] == uuid), None)
+                if entry is not None:
+                    native.RecordingOptions.checked(self.menu.api.call('idnode/save', {'node': json.dumps({
+                        'uuid': uuid, 'playcount': int(entry.get('playcount') or 0) + 1})}, post=True))
+            except Exception as exc:
+                print('RECORDING_WATCHED_ERROR', type(exc).__name__, flush=True)
         data = load_positions(self.positions_file)
         if pos < RESUME_MIN_MS or (duration and pos > duration - RESUME_END_MS):
             if data.pop(uuid, None) is None:
@@ -2336,7 +2407,7 @@ def player_launcher(target, active, index=None):
             *native.player_options(active), *PLAYER_AUDIO, target, *([index] if index else [])],
             stdin=subprocess.DEVNULL,
             env=dict({k: v for k, v in os.environ.items() if k not in ('LD_PRELOAD', 'LD_LIBRARY_PATH')},
-                     PLAYER_VOLUME_KEYS=volume_keys(), **PLAYER_EXTRA_ENV, **eos_gap_env(target)))
+                     PLAYER_VOLUME_KEYS=volume_keys(), PLAYER_HDMI_AUDIO=player_audio_mode(), **PLAYER_EXTRA_ENV, **eos_gap_env(target)))
     preload = '/opt/frontend/player-controls.so'
     if os.path.exists(str(ROOT) + STATUS_PRELOAD):
         preload += ' ' + STATUS_PRELOAD
@@ -2347,7 +2418,7 @@ def player_launcher(target, active, index=None):
         *native.player_options(active), *PLAYER_AUDIO, target, *([index] if index else [])],
         stdin=subprocess.DEVNULL,
         env=dict({k: v for k, v in os.environ.items() if k not in ('LD_PRELOAD', 'LD_LIBRARY_PATH')},
-                 LD_PRELOAD=preload, PLAYER_VOLUME_KEYS=volume_keys(), **PLAYER_EXTRA_ENV, **eos_gap_env(target)))
+                 LD_PRELOAD=preload, PLAYER_VOLUME_KEYS=volume_keys(), PLAYER_HDMI_AUDIO=player_audio_mode(), **PLAYER_EXTRA_ENV, **eos_gap_env(target)))
 
 
 LIVEFILE_PRELOAD = '/opt/frontend/player-livefile.so'
@@ -2389,6 +2460,8 @@ def serve(config, probe):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         mounts.setup()
+        sync_volume_keys()
+        sync_audio_mode(controller.menu.viewing)
         print('HTML_MENU_READY PORT=' + str(PORT), flush=True)
         indexer = Indexer(stop, controller)
         threading.Thread(target=indexer.run, daemon=True).start()

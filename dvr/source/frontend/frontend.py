@@ -114,6 +114,10 @@ class ViewingSettings:
         self.data = data
 
     @property
+    def hdmi_audio(self):
+        return 'dolby' if self.data.get('hdmi_audio') == 'dolby' else 'pcm'
+
+    @property
     def continuous_buffer(self):
         return self.data.get('timeshift_continuous') is True
 
@@ -222,6 +226,211 @@ class API:
                 return rows
         raise ValueError('API list exceeds 10000 rows')
 
+class RecordingOptions:
+    """Edit only fields advertised by the connected Tvheadend instance."""
+    PROFILE = [('removal-days', 'Recorded files retention period'),
+               ('remove-after-playback', 'Automatically delete played recordings'),
+               ('pre-extra-time', 'Pre-recording padding'),
+               ('post-extra-time', 'Post-recording padding'),
+               ('record', 'Series duplicate handling')]
+    PADDING = [('start_extra', 'Start recording before programme'),
+               ('stop_extra', 'End recording after programme')]
+
+    def __init__(self):
+        self.target, self.fields, self.values = '', {}, {}
+        self.entry, self.series = {}, False
+
+    @staticmethod
+    def checked(result):
+        if not isinstance(result, dict) or result.get('error') or result.get('success') is False:
+            raise ValueError('Tvheadend rejected the change')
+        return result
+
+    def profile(self, menu):
+        rows = menu.api.rows('dvr/config/grid')
+        # Installation already seeds TVH's native default (whose name is blank).
+        row = next((r for r in rows if r['uuid'] == menu.config_uuid), None)
+        row = row or next((r for r in rows if r.get('name') in ('', 'default')), None)
+        if row is None:
+            self.checked(menu.api.call('dvr/config/create',
+                         {'name': 'default', 'conf': json.dumps({'enabled': True,
+                          'storage': '/mnt/recording-disk/phoenix-pvr/recordings', 'record': 14})}, post=True))
+            row = next((r for r in menu.api.rows('dvr/config/grid') if r.get('name') == 'default'), None)
+        if row is None:
+            raise ValueError('Default DVR profile is unavailable')
+        menu.config_uuid = identifier(row['uuid'])
+        self.load(menu, row, 'dvr/config/class')
+
+    def load(self, menu, row, endpoint):
+        target = identifier(row['uuid'])
+        schema = self.checked(menu.api.call(endpoint, {}))
+        loaded = self.checked(menu.api.call('idnode/load', {'uuid': target, 'meta': 1}))
+        nodes = loaded.get('entries', [])
+        if not nodes:
+            raise ValueError('Recording settings are no longer available')
+        node = nodes[0]
+        fields = {p['id']: p for p in schema.get('props', [])}
+        fields.update({p['id']: p for p in node.get('params', [])})
+        self.target, self.fields = target, fields
+        self.values = dict(row)
+        self.values.update({k: p['value'] for k, p in fields.items() if 'value' in p})
+
+    def edit(self, menu, entry):
+        series = entry.get('_autorec', False)
+        row = entry
+        self.load(menu, row, 'dvr/autorec/class' if series else 'dvr/entry/class')
+        self.entry, self.series = entry, series
+        menu.enter('recording-edit')
+
+    def delete(self, menu, entry):
+        menu.enter('recording-delete')
+        menu.pending = entry
+        menu.title = 'DELETE SCHEDULED RECORDING'
+        menu.items = [('Cancel', 'back')]
+        if not entry.get('_autorec'):
+            menu.items.append(('Delete this scheduled recording', 'episode'))
+        if entry.get('_autorec') or entry.get('autorec') or entry.get('autorec_uuid'):
+            menu.items.append(('Delete series and all upcoming recordings', 'series'))
+        menu.message = ('Deleting this entry stops the active recording. ' if
+                        entry.get('sched_status') == 'recording' else '') + 'Existing recorded files are kept.'
+
+    def choices(self, menu, field):
+        prop = self.fields.get(field, {})
+        if prop.get('rdonly') or prop.get('wronly'):
+            return []
+        options = prop.get('enum', [])
+        if isinstance(options, dict) and options.get('type') == 'api':
+            uri = options.get('uri', '')
+            if not re.fullmatch(r'[a-zA-Z0-9_/-]+', uri):
+                raise ValueError('Invalid recording option list')
+            options = self.checked(menu.api.call(uri, options.get('params', {}))).get('entries', [])
+        if not isinstance(options, list):
+            return []
+        return [(label(o.get('val')), o['key']) for o in options if isinstance(o, dict) and 'key' in o]
+
+    def value_label(self, menu, field):
+        value = self.values.get(field, self.fields.get(field, {}).get('default'))
+        return next((name for name, key in self.choices(menu, field) if key == value),
+                    str(value) if value is not None else 'Unavailable')
+
+    def season(self, menu):
+        episode = self.entry.get('_next_episode', self.entry)
+        season = episode_numbers(episode)[0]
+        if not season and episode.get('broadcast'):
+            try:
+                events = menu.api.call('epg/events/load', {'eventId': int(episode['broadcast'])}).get('entries', [])
+            except (urllib.error.URLError, ValueError, TypeError):
+                events = []  # An expired/missing broadcast must not block All seasons.
+            if events:
+                season = episode_numbers(events[0])[0]
+        return season
+
+    def refresh(self, menu):
+        if menu.page == 'recording-options':
+            self.profile(menu)
+            menu.title = 'SCHEDULED RECORDING OPTIONS'
+            rows = self.PROFILE
+            menu.message = 'Default DVR profile. Changes apply to recordings using this profile.'
+        elif menu.page == 'recording-edit':
+            menu.title = 'EDIT SERIES RECORDING' if self.series else 'EDIT SCHEDULED RECORDING'
+            rows = list(self.PADDING)
+            if self.series:
+                rows += [('season-settings', 'Season settings'), ('btype', 'Episode settings'),
+                         ('record', 'Duplicate handling')]
+            menu.message = ('Changes apply to the series rule and its upcoming recordings.' if self.series else
+                            'Changes apply to this recording.')
+        elif menu.page == 'recording-choice':
+            return
+        else:
+            return
+        menu.items = []
+        for field, name in rows:
+            if field == 'season-settings':
+                low, high = self.values.get('minseason', 0), self.values.get('maxseason', 0)
+                value = 'All seasons' if not low and not high else f'Seasons {low or "any"} to {high or "any"}'
+            else:
+                value = self.value_label(menu, field)
+            menu.items.append((name + ': ' + value, field))
+        menu.items.append(('Back', 'back'))
+
+    def command(self, menu, cmd):
+        if cmd != 'OK' or not menu.items:
+            return
+        field = menu.items[menu.selection][1]
+        if field == 'back':
+            menu.back()
+            return
+        if menu.page == 'recording-delete':
+            entry = menu.pending
+            if field == 'series':
+                target = entry['uuid'] if entry.get('_autorec') else entry.get('autorec') or entry.get('autorec_uuid')
+                # Validate the type before invoking the generic idnode deletion API.
+                if not any(r['uuid'] == target for r in menu.api.rows('dvr/autorec/grid')):
+                    raise ValueError('Series rule is no longer available')
+                endpoint = 'idnode/delete'
+            else:
+                target, endpoint = entry['uuid'], 'dvr/entry/cancel'
+            self.checked(menu.api.call(endpoint, {'uuid': identifier(target)}, post=True))
+            menu.booked.clear()
+            menu.series_booked.clear()
+            menu.back()
+            menu.refresh()
+            menu.message = 'Scheduled recording deleted' if field == 'episode' else 'Series recording deleted'
+            return
+        if menu.page == 'recording-choice':
+            updates = field
+            # Only submit the chosen fields, never round-trip a complete DVR node.
+            self.checked(menu.api.call('idnode/save',
+                         {'node': json.dumps(dict(updates, uuid=self.target))}, post=True))
+            self.values.update(updates)
+            menu.back()
+            menu.refresh()
+            menu.message = 'Recording options saved'
+            return
+        if field == 'season-settings':
+            if not all(k in self.fields and not self.fields[k].get('rdonly') for k in ('minseason', 'maxseason')):
+                menu.message = 'Season filtering is unavailable in this version of Tvheadend.'
+                return
+            season = self.season(menu)
+            choices = [('Record all seasons', {'minseason': 0, 'maxseason': 0})]
+            if season:
+                choices.insert(0, (f'Record only current season (Season {season})',
+                                   {'minseason': season, 'maxseason': season}))
+            note = ('Season information comes from the EPG. Programmes without a season may still match.' if season else
+                    'Current season is unavailable in the EPG. Only all seasons can be selected.')
+        else:
+            choices = []
+            for name, value in self.choices(menu, field):
+                if field == 'btype':
+                    name = {'Any': 'Record all episodes', 'New / premiere': 'Record new episodes only'}.get(name, name)
+                choices.append((name, {field: value}))
+            note = self.fields.get(field, {}).get('description') or self.fields.get(field, {}).get('desc', '')
+            if field == 'btype':
+                note = 'New episodes depend on new/repeat flags in the EPG. ' + note
+        if not choices:
+            menu.message = 'This option is unavailable in this version of Tvheadend.'
+            return
+        title = next(name.split(': ')[0] for name, key in menu.items if key == field)
+        menu.enter('recording-choice')
+        menu.title, menu.items = title, choices + [('Cancel', 'back')]
+        menu.selection = next((i for i, (_, values) in enumerate(choices)
+                               if all(self.values.get(k) == v for k, v in values.items())), 0)
+        menu.message = note
+
+
+def series_name(rule):
+    name = label(rule.get('name')).strip()
+    if name:
+        return name
+    pattern = rule.get('title') or ''
+    if pattern.startswith('^') and pattern.endswith('$'):
+        body = pattern[1:-1]
+        literal = re.sub(r'\\(.)', r'\1', body)
+        if re.escape(literal) == body:
+            return literal
+    return 'Series recording'
+
+
 class Menu:
     def __init__(self, api, config_uuid=''):
         self.api, self.config_uuid = api, config_uuid
@@ -232,6 +441,10 @@ class Menu:
         self.pending = None
         self.booked = set()
         self.series_booked = set()
+        self.schedule_tab = 0
+        self.schedule_positions = [0, 0]
+        self.buffer_channel = lambda: None
+        self.guide_entry, self.guide_focus_channel = 0, None
         self.viewing = ViewingSettings()
         self.playback_active = False
         self.buffer_draft = 1
@@ -239,6 +452,7 @@ class Menu:
         self.wifi_settings = WifiSettings()
         self.network_settings = NetworkSettings()
         self.update_settings = UpdateSettings()
+        self.recording_options = RecordingOptions()
         self.power_off = system_power_off   # replaced by the HTML controller (LED) and tests
         self.restart = system_restart
         self.refresh()
@@ -256,7 +470,16 @@ class Menu:
                           ('Restart', 'restart'), ('Power off', 'power-off'),
                           ('Resume last channel on reboot: ' + ('On' if self.viewing.data.get('resume') else 'Off'), 'resume-channel'),
                           ('Check for Updates', 'updates'),
-                          ('Live TV Timeshift Options', 'timeshift-options')]
+                          ('Live TV Timeshift Options', 'timeshift-options'),
+                          ('Scheduled Recording Options', 'recording-options'), ('HDMI Audio', 'hdmi-audio')]
+        elif self.page == 'hdmi-audio':
+            self.title = 'HDMI AUDIO'
+            self.items = [('PCM' + (' [selected]' if self.viewing.hdmi_audio == 'pcm' else ''), 'pcm'),
+                          ('Dolby Passthrough' + (' [selected]' if self.viewing.hdmi_audio == 'dolby' else ''), 'dolby')]
+            self.message = ('Volume controlled by TV in this mode' if self.selection == 1 else
+                            'Volume controlled by DVR in this mode')
+        elif self.page in ('recording-options', 'recording-edit', 'recording-choice'):
+            self.recording_options.refresh(self)
         elif self.page == 'timeshift-options':
             self.title = 'LIVE TV TIMESHIFT OPTIONS'
             size = str(self.viewing.buffer_gb) + ' GB' if self.viewing.buffer_gb else 'Default (4 hours)'
@@ -336,30 +559,63 @@ class Menu:
                 self.title = folder.get('show', 'RECORDINGS')
                 if 'season' in folder:
                     self.title += ' - Season ' + str(folder['season'])
+            else:
+                if self.schedule_tab == 1:
+                    self.items = [(series_name(r), dict(r, _autorec=True, _next_episode=next(
+                        (e for e in rows if (e.get('autorec') or e.get('autorec_uuid')) == r['uuid']), {})))
+                                  for r in self.api.rows('dvr/autorec/grid')]
+                    self.items.sort(key=lambda row: row[0].casefold())
         self.selection = min(self.selection, max(0, len(self.items)-1))
 
     def enter(self, page):
         self.stack.append((self.page, self.selection, self.items, self.title, self.pending))
         self.page, self.selection, self.message = page, 0, ''
+        if page == 'hdmi-audio': self.selection = int(self.viewing.hdmi_audio == 'dolby')
+        if page == 'scheduled':
+            self.schedule_tab, self.schedule_positions = 0, [0, 0]
         self.refresh()
+        if page in ('live', 'guide'):
+            channel = self.buffer_channel()
+            self.selection = next((i for i, row in enumerate(self.items)
+                                   if row[1].get('uuid') == channel), self.selection)
+            if page == 'guide':
+                self.guide_entry += 1
+                self.guide_focus_channel = channel
 
     def back(self):
         if self.stack:
             self.page, self.selection, self.items, self.title, self.pending = self.stack.pop()
-            if self.page == 'recordings':
+            if self.page in ('recordings', 'scheduled'):
                 self.refresh()
         self.message = ''
 
     def command(self, cmd):
         previous = (self.page,self.selection,self.items,self.title,self.pending,list(self.stack))
+        tabs = self.schedule_tab, list(self.schedule_positions)
         try:
             return self._command(cmd)
         except Exception:
             self.page,self.selection,self.items,self.title,self.pending,self.stack=previous
+            self.schedule_tab, self.schedule_positions = tabs
             raise
 
     def _command(self, cmd):
         self.message = ''
+        if self.page == 'scheduled' and cmd in ('LEFT', 'RIGHT'):
+            self.schedule_positions[self.schedule_tab] = self.selection
+            self.schedule_tab = int(cmd == 'RIGHT')
+            self.selection = self.schedule_positions[self.schedule_tab]
+            self.refresh()
+            return
+        if self.page == 'hdmi-audio':
+            if cmd in ('UP', 'DOWN', 'LEFT', 'RIGHT'):
+                self.selection = 0 if cmd in ('UP', 'LEFT') else 1
+                self.refresh()
+                return
+            if cmd == 'OK':
+                self.viewing.save(hdmi_audio=self.items[self.selection][1])
+                self.refresh()
+                return
         if self.page.startswith('timeshift-'):
             if self.page == 'timeshift-custom' and cmd in ('UP', 'DOWN'):
                 self.buffer_draft += 1 if cmd == 'UP' else -1
@@ -398,6 +654,9 @@ class Menu:
             self.selection = max(0, min(len(self.items)-1, self.selection+step))
             return
         if cmd != 'OK' or not self.items: return
+        if self.page in ('recording-options', 'recording-edit', 'recording-choice', 'recording-delete'):
+            self.recording_options.command(self, cmd)
+            return
         if self.page.startswith('epg-') and self.epg_settings.command(self, cmd):
             return
         if self.page == 'wifi' and self.wifi_settings.command(self, cmd):
@@ -452,7 +711,7 @@ class Menu:
                 self.items = [('Record series', 'record'), ('Back', 'back')]
                 self.selection = 0
         elif self.page == 'scheduled':
-            self.message = label(item.get('status') or item.get('sched_status') or 'Scheduled')
+            self.recording_options.edit(self, item)
         elif self.page == 'restart':
             if item == 'back': self.back(); return
             self.items = []
@@ -501,10 +760,16 @@ class Menu:
                 {'event_id': int(event['eventId']), 'config_uuid': self.config_uuid}, post=True)
         else:
             result = self.api.call('dvr/autorec/create', {'conf': json.dumps({
-                'enabled': True, 'title': pattern, 'channel': channel,
+                'enabled': True, 'name': title, 'title': pattern, 'channel': channel,
                 'config_name': self.config_uuid})}, post=True)
         if result.get('error') or not (result.get('uuid') or result.get('id')):
             raise ValueError('Tvheadend rejected series recording')
+        if event.get('serieslinkUri'):
+            created = result.get('uuid') or result.get('id')
+            if isinstance(created, list) and len(created) == 1:
+                created = created[0]
+            RecordingOptions.checked(self.api.call('idnode/save',
+                {'node': json.dumps({'uuid': identifier(created), 'name': title})}, post=True))
         self.series_booked.add(key)
         return 'SERIES RECORDING SCHEDULED'
 

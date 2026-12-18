@@ -1,7 +1,66 @@
 # Building Phoenix DVR
 
+For setup/schedule changes, run frontend test_initial_setup.py, test_setup_series.py,
+test_recording_options.py and tests/test_recording_default.py. Run all menu JavaScript
+tests plus test_guide_focus.js with Node. On hardware, verify both schedule tabs,
+episode versus series editing, a named series rule, profile duplicate choice and
+active background-buffer focus in Live TV and the EPG. Test the post-scan XMLTV
+choice with an isolated completed-scan fixture; do not rescan a configured DVR
+merely to exercise the first-run screen. A new-install RF scan remains a separate
+hardware acceptance check. Retain recordings and existing guide settings.
+
 Run commands from the extracted source root. Project paths are relative to that
 root; absolute Linux paths in runtime scripts refer to the DVR filesystem.
+
+## Volume reactivation and live TV acceptance
+
+HDMI must use decoded PCM for the DVR's gain controls. Auto can select Dolby
+passthrough even without a secondary encoder, so verify actual output status:
+NxClient_AudioStatus.hdmi.outputMode must be PCM (2), outputCodec PCM (18).
+Settings > HDMI Audio selects PCM or Dolby Passthrough, saved across restarts.
+The shared source/player/audio-routing.h helper applies the choice to direct live,
+native recording/buffer playback and the fallback player, preserving other fields.
+PCM enables DVR volume. Dolby Passthrough delegates volume/mute to the TV and hides
+the DVR indicator; supported Dolby audio passes through, with PCM fallback for
+other formats. Verify the exact sidebar text "Volume controlled by TV in this mode".
+Change modes over live TV, then across pause/return, recordings and a reboot; verify
+the last PCM level/mute is restored when switching back. Generate the ABI header from the
+matching retained audio server (not the player binary):
+
+```sh
+python3 tools/nexus-abi.py --binary "$VENDOR_RUNTIME/usr/local/bin/nxserver/nxserver" --audio-routing --output source/player/audio-routing-abi.h
+```
+
+Include both audio-routing headers in native source locks. The first audio settings
+word is sequenceNumber; always GetAudioSettings immediately before SetAudioSettings
+and refresh on a sequence conflict. Never write it as an audio mode or mute flag.
+
+The volume changes require both the frontend and a freshly compiled tuner manager.
+Older build44/pre-release-45 native binaries do not contain live volume handling.
+Run source/tuner-manager/test.sh, the player host tests in
+source/player/build-mkindex.sh, and frontend test_resume_volume.py. Also run
+test_menu_volume.js alongside the existing menu JavaScript regressions. Compile
+with the normal ARM/time32 recipe and verify imports against the matching vendor
+libraries with tools/verify-arm.py. Full release assembly must regenerate the native
+source lock, synchronize the installer runtime mirror and pass the release gates.
+
+Before a device test, retain its previous signed update and settings, check active
+and imminent recordings, and arrange a quiet viewing period. Test the actual remote
+first: LIVE_VOLUME_IR=ready confirms an acquired input client; volume presses should
+log LIVE_VOLUME LEVEL=... MUTE=... RC=0. Missing key events require capturing the
+remote's NEC codes and updating settings/volume-keys, then restarting the frontend.
+An empty override disables both playback and direct-live volume handling.
+
+With the TV/receiver volume held fixed, compare DVR levels 20, 15, 10 and 0, then
+test mute/unmute and up/down clearing mute. Repeat for MPEG, AAC/HE-AAC and AC-3
+services available locally. Verify live -> pause/buffer -> live, channel changes,
+recording playback -> live, standby/wake, and the menu over live TV. Check the chosen
+level/mute carries over, the indicator fades after three seconds, and direct-live
+programme information still says LIVE and fades normally. Reboot and repeat audio
+checks to detect any box-wide silence. Indicator changes and RC=0 alone do not prove
+audible attenuation; if those work but sound does not change, inspect the active PCM
+output path before altering any NxClient server-wide gain. No such gain writes are
+part of this implementation.
 
 ## Linux build environment
 
@@ -91,6 +150,28 @@ installation and a normal boot, with menu/network/backend health and preserved
 user state. A manually repaired device does not validate the unmodified package.
 
 ### Frontend checks
+
+Scheduled Recording Options and schedule editing use the running Tvheadend
+class/idnode metadata for available values. Run these host checks from
+`source/frontend`:
+
+```sh
+python3 -B -m unittest test_recording_options test_resume_volume test_overlay_delete test_viewing
+node test_menu_recordings.js
+```
+
+On hardware, check all four default-profile selectors, restart persistence, new
+single/series bookings using the profile, and padding on actual recordings. Test
+Red to cancel one episode or delete its series, including a series with no EPG
+matches. OK (the middle remote button) edits a schedule; linked entries edit the
+series rule. Check current/all seasons with XMLTV season numbers and missing OTA
+metadata, plus new/all episodes and native duplicate handling. Backend versions
+without minseason/maxseason cannot offer current-season filtering. TVH can still
+match programmes whose season is unknown even when season bounds are set. Confirm
+completed local playback updates playcount and that the chosen played-file delay
+works; TVH keeps files whose effective retention is Forever. Existing recorded
+files must survive schedule/series deletion. These host tests do not establish
+on-device backend/browser acceptance.
 
 Live TV Timeshift Options stores size/mode in the existing viewing settings.
 Default is four hours with the existing 24 GiB safety cap; custom sizes use GB
@@ -182,7 +263,7 @@ that the kernel exposes a working or battery-backed RTC.
 
 XMLTV host tests cover provider index parsing, plain/gzip validation, remote feed
 selection, channel assignments, failed imports and restoration of aerial settings.
-On hardware, verify Settings → EPG settings with a region from the live directory,
+On hardware, verify Settings â†’ EPG settings with a region from the live directory,
 check the guide and an EPG recording, then test XMLTV only, aerial-only restoration,
 network loss, reboot persistence and a refresh during an active recording. Mock
 tests cannot establish acceptance by the target Tvheadend build. No native
@@ -417,4 +498,4 @@ API symbols. Keep release-audit exceptions hash-verified and report upstream
 matches separately. The exception does not cover Phoenix-authored wrappers,
 documentation or UI, and does not waive integrity, signature or other release
 checks.
-Release versions and package names use build44 without editorial suffixes.
+Release versions and package names use build50 without editorial suffixes.

@@ -27,6 +27,8 @@ class WelcomeTests(unittest.TestCase):
         (self.base/'firstboot-pending').unlink()
         self.assertEqual(self.gate.view()['button'],'OK')
         restarted=InitialSetup(self.base,self.launch)
+        self.assertEqual(restarted.view()['state'],'epg-choice')
+        restarted.action('DOWN'); restarted.action()
         self.assertEqual(restarted.view()['heading'],'Configuration is complete !')
         restarted.action();self.assertIsNone(InitialSetup(self.base,self.launch).view())
         self.launch.assert_not_called()
@@ -47,5 +49,34 @@ class WelcomeTests(unittest.TestCase):
     def test_configured_installations_keep_the_normal_main_menu(self):
         (self.base/'firstboot-pending').unlink()
         self.assertIsNone(self.gate.view())
+
+    def test_region_choice_survives_restart_and_configures_existing_importer(self):
+        self.state(state='complete', mapped_count=26)
+        (self.base/'firstboot-pending').unlink()
+        self.gate.action()
+        self.assertEqual(self.gate.view()['stage'], 'regions')
+        self.assertEqual(self.gate.view()['count'], 51)
+        from xmltv import EXTRA_FEEDS, Store
+        at = list(EXTRA_FEEDS).index('xmltv-net-melbourne')
+        for _ in range(at): self.gate.action('DOWN')
+        restarted = InitialSetup(self.base, self.launch)
+        self.assertEqual(restarted.view()['choices'][restarted.view()['selected']], 'Melbourne (XMLTV.net)')
+        restarted.action()
+        config = Store(self.base).config()
+        self.assertEqual(config['mode'], 'supplement')
+        self.assertEqual(config['url'], EXTRA_FEEDS['xmltv-net-melbourne'][1])
+        self.assertTrue((self.base/'xmltv-request.json').exists())
+        self.assertEqual(restarted.view()['state'], 'complete')
+        restarted.action()
+        self.assertIsNone(InitialSetup(self.base, self.launch).view())
+        self.launch.assert_not_called()
+
+    def test_region_back_keeps_gate_and_does_not_restart_scanning(self):
+        self.state(state='complete')
+        (self.base/'firstboot-pending').unlink()
+        self.gate.action(); self.gate.action('DOWN'); self.gate.action('BACK')
+        self.assertEqual(self.gate.view()['stage'], 'choice')
+        self.assertFalse((self.base/'xmltv.json').exists())
+        self.launch.assert_not_called()
 
 if __name__=='__main__':unittest.main()

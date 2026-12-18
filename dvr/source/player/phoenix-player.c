@@ -17,11 +17,11 @@
  *   POS=<ms> STATE=<n> RATE=<n> BYTES=<n> TICK=<n> SCRUB=<ms|-1> VOL=<0..20> MUTE=<0|1> VTICK=<n>
  * Remote: OK/Play toggles pause; Up plays, Down pauses; Left/Right skip 30 s while playing
  * and move a scrub target while paused (OK/Play/Up seeks there, Back drops it); FF/RW step
- * x2 x5 x10 x20 x50 x80; Back/Stop end playback; volume keys change a 21-step (2 dB)
+ * x2 x5 x10 x20 x50 x80; Back/Stop end playback; volume keys change a 21-step
  * decoder volume kept in /tmp/player-volume across launches.
  *
- * Decoder setup follows the tuner manager's live decode (verified on the DVR): HDMI gets
- * decoded PCM with no secondary/encoder path, and the server's audio decoder starts from
+ * Decoder setup follows the tuner manager's live decode: HDMI follows the saved PCM or
+ * Dolby passthrough preference, and the server's audio decoder starts from
  * unity, unmuted matrices. All structure offsets come from nexus-abi.h, which
  * tools/nexus-abi.py generates from the target's own DWARF.
  */
@@ -42,6 +42,9 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include "nexus-abi.h"
+#include "audio-routing.h"
+#include "audio-preference.h"
+#include "audio-volume.h"
 
 #if defined(__arm__)
 _Static_assert(sizeof(time_t) == 4 && sizeof(void *) == 4, "Build for the vendor glibc 2.18 32-bit ABI");
@@ -77,6 +80,8 @@ extern int NxClient_Alloc(const void *, void *);
 extern void NxClient_Free(const void *);
 extern void NxClient_GetDefaultConnectSettings(void *);
 extern int NxClient_Connect(const void *, unsigned *);
+extern int NxClient_GetAudioSettings(void *);
+extern int NxClient_SetAudioSettings(const void *);
 extern void NxClient_Disconnect(unsigned);
 extern void *NEXUS_SurfaceClient_Acquire(unsigned);
 extern void NEXUS_SurfaceClient_Release(void *);
@@ -332,11 +337,10 @@ static int http_open(const char *url, unsigned char *body, size_t cap, size_t *g
     return fd;
 }
 
-/* ---- Volume: 21 levels 2 dB apart, level 20 = unity (0x800000) ---- */
-static const int volumes[21] = { 0, 0x19c86, 0x20756, 0x28dcf, 0x33718, 0x40c37, 0x51884,
-    0x66a4a, 0x81385, 0xa2adb, 0xccccd, 0x101d3f, 0x144961, 0x198a13, 0x2026f3, 0x287a27,
-    0x32f52d, 0x4026e7, 0x50c336, 0x65ac8c, 0x800000 };
+/* ---- Volume: shared squared-amplitude curve, level 20 = unity (0x800000) ---- */
+static const int volumes[21] = PHOENIX_VOLUME_TABLE;
 static int vol_level = 20, vol_muted, vol_tick;
+static int audio_mode = NxClient_AudioOutputMode_ePcm;
 static U vol_keys[3];
 
 static void volume_load(void)
@@ -367,16 +371,18 @@ static int volume_apply(void)
     if (!audio) return -1;
     memset(st, 0, sizeof st);
     NEXUS_SimpleAudioDecoder_GetSettings(audio, st);
+    int pcm = audio_mode == NxClient_AudioOutputMode_ePcm;
     for (int part = 0; part < 3; part++) {
         int32_t *matrix = (int32_t *)((unsigned char *)st + part * ADEC_PART + ADEC_MATRIX);
-        for (int i = 0; i < 8; i++) for (int j = 0; j < 8; j++) matrix[i * 8 + j] = i == j ? volumes[vol_level] : 0;
-        AT8(st, part * ADEC_PART + ADEC_MUTED) = (unsigned char)vol_muted;
+        for (int i = 0; i < 8; i++) for (int j = 0; j < 8; j++) matrix[i * 8 + j] = i == j ? (pcm ? volumes[vol_level] : 0x800000) : 0;
+        AT8(st, part * ADEC_PART + ADEC_MUTED) = (unsigned char)(pcm && vol_muted);
     }
     return NEXUS_SimpleAudioDecoder_SetSettings(audio, st);
 }
 
 static void volume_change(int dir)
 {
+    if (audio_mode != NxClient_AudioOutputMode_ePcm) return;
     if (dir == 0) vol_muted = !vol_muted;
     else {
         vol_muted = 0;
@@ -438,7 +444,8 @@ static void publish(void)
     FILE *f = fopen("/tmp/player-status.new", "w");
     if (!f) return;
     fprintf(f, "POS=%u STATE=%u RATE=%d BYTES=%u TICK=%u SCRUB=%d VOL=%d MUTE=%d VTICK=%d\n",
-            s.pos, s.state, s.rate, s.bytes, ++tick, scrub_active ? scrub_target : -1, vol_level, vol_muted, vol_tick);
+            s.pos, s.state, s.rate, s.bytes, ++tick, scrub_active ? scrub_target : -1,
+            audio_mode == NxClient_AudioOutputMode_ePcm ? vol_level : -1, vol_muted, vol_tick);
     fclose(f);
     rename("/tmp/player-status.new", "/tmp/player-status");
 }
@@ -568,6 +575,17 @@ static void handle_key(U code)
 
 static void poll_keys(void)
 {
+    static long mode_checked;
+    long mode_now = now_ms();
+    if (mode_now - mode_checked >= 500) {
+        mode_checked = mode_now;
+        int mode = phoenix_audio_preference();
+        if (mode != audio_mode) {
+            int rc = phoenix_audio_route(NxClient_GetAudioSettings, NxClient_SetAudioSettings, mode);
+            if (!rc) { audio_mode = mode; volume_apply(); publish(); }
+            fprintf(stderr, "PLAYER_AUDIO_MODE MODE=%d RC=%d\n", mode, rc);
+        }
+    }
     U codes[WORDS(NEXUS_InputRouterCode)];
     unsigned count = 0;
     if (!input) return;
@@ -638,6 +656,8 @@ static int decoders(void)
     if (av.apid) AT32(cs, NxClient_ConnectSettings__simpleAudioDecoder__id) = aid;
     if (NxClient_Connect(cs, &connect_id)) return 3;
     connected = 1;
+    audio_mode = phoenix_audio_preference();
+    fprintf(stderr, "PLAYER_AUDIO_MODE MODE=%d RC=%d\n", audio_mode, phoenix_audio_route(NxClient_GetAudioSettings, NxClient_SetAudioSettings, audio_mode));
     if (av.vpid && !(video = NEXUS_SimpleVideoDecoder_Acquire(vid))) return 4;
     if (av.apid && !(audio = NEXUS_SimpleAudioDecoder_Acquire(aid))) av.apid = 0;
     input = NEXUS_InputClient_Acquire(iid);   /* no remote: playback still works */

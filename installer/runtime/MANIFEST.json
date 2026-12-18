@@ -1,14 +1,14 @@
 {
   "format": 1,
-  "id": "phoenix-clean-boot-2026.12.17-build44",
+  "id": "phoenix-clean-boot-2026-12-19-build50",
   "rootfs_sha256": "9a69cf0b507d766f5bc4403c91ae7f77f4f49bdb1762022c3d650a8234bfac9b",
   "native": {
     "mkindex": "089cc01598e5d8e147fab01bfe4b000384858e30203a39a61337281e5a496e88",
-    "phoenix-player": "8ab00e11d3fecf1da6eecb443c81244e8d7f4f9262f616a0393cafb8dd5a4659",
+    "phoenix-player": "42f1e91a9fb303fb6952a5e1bb457c0c35c5a13357650d1a7d245d759a869d8f",
     "player-controls.so": "0895b70e0feb3abb238b368b47987a6b9d29fcbd4bda815956f529bfed265b3c",
-    "player-status.so": "10bb0840577b83e3a13dbb65275fae1457b97d1d03195159ad078be7029baac9",
+    "player-status.so": "994148cd9679222538113f1ffb50d1c89fd267b65aea6a07c319864ed6a8b5b1",
     "player-livefile.so": "4a3c539b2c951c4cf223ea85c891faa509b0199c5abbdd14bdaed4f286c6e0d2",
-    "tuner-manager": "bbfde2dfd7e84671f8b0ddc7484f6d1ec7ef1debdeae000c68226bc59fd44e9b",
+    "tuner-manager": "6a3546e66feb8abfc0e4cfc309485f5d4bf1f70802e9a002c9a9743357500842",
     "wifi-dma": "62b2d6b699b83fd6835f710a2afee2179bca3e172295972213496739b325a6a2"
   }
 }

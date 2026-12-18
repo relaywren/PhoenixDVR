@@ -106,6 +106,16 @@ class ResumeTests(Fixture):
         self.play_to(600000)
         self.assertFalse(self.c.positions_file.exists())
 
+    def test_completed_local_playback_marks_watched_in_tvheadend(self):
+        import json
+        self.play_to(3590000)
+        saves = [json.loads(p['node']) for path, p, _ in self.api.calls if path == 'idnode/save']
+        self.assertEqual(saves, [{'uuid': RECORDING, 'playcount': 1}])
+
+    def test_partial_local_playback_does_not_mark_watched(self):
+        self.play_to(600000)
+        self.assertFalse(any(path == 'idnode/save' for path, _, _ in self.api.calls))
+
     def test_positions_file_is_validated_and_bounded(self):
         self.c.positions_file.write_text('{"../x": {"pos": 1}, "%s": {"pos": "1"}}' % RECORDING)
         self.assertEqual(hf.load_positions(self.c.positions_file), {})
@@ -127,11 +137,45 @@ class StatusAndVolumeTests(Fixture):
 
     def test_volume_keys_file(self):
         path = self.tmp/'volume-keys'
-        self.assertEqual(hf.volume_keys(path), '')
+        self.assertEqual(hf.volume_keys(path), hf.DEFAULT_VOLUME_KEYS)
         path.write_text('11ee4664,12ed4664,13ec4664\n')
         self.assertEqual(hf.volume_keys(path), '11ee4664,12ed4664,13ec4664')
         path.write_text('11ee4664,12ed4664,13ec4664; rm -rf /')
         self.assertEqual(hf.volume_keys(path), '')
+        path.write_text('')
+        self.assertEqual(hf.volume_keys(path), '')  # Explicit opt-out still works.
+        with patch.object(type(path), 'read_text', side_effect=PermissionError):
+            self.assertEqual(hf.volume_keys(path), '')  # Unreadable overrides fail closed.
+
+    def test_live_mapping_matches_player_and_preserves_opt_out(self):
+        path = self.tmp/'volume-keys'
+        root = self.tmp/'root'
+        with patch.object(hf, 'VOLUME_KEYS', path):
+            hf.sync_volume_keys(root)
+            self.assertEqual((root/'tmp/volume-keys').read_text().strip(), hf.volume_keys())
+            path.write_text('1,,3')
+            hf.sync_volume_keys(root)
+            self.assertEqual((root/'tmp/volume-keys').read_text(), '1,,3\n')
+            path.write_text('')
+            hf.sync_volume_keys(root)
+            self.assertEqual((root/'tmp/volume-keys').read_text(), '\n')
+
+    def test_direct_tuner_uses_live_volume_without_stale_player_position(self):
+        root = self.tmp/'root'
+        (root/'tmp').mkdir(parents=True)
+        (root/'tmp/live-volume').write_text('POS=0 STATE=0 RATE=1000 SCRUB=-1 VOL=13 MUTE=1 VTICK=6\n')
+        self.c.pending = ('/stream/channel/' + 'a'*32, False, None)
+        self.c.live_source, self.c.live_mode = 'tuner', 'relay'
+        with patch.object(hf, 'ROOT', root):
+            playing = self.c.view()['playing']
+            status = playing['volume']
+        self.assertIsNone(playing['player'])
+        self.assertEqual((status['vol'], status['mute'], status['vtick']), (13, 1, 6))
+        self.assertIsNone(self.c.last_status)  # It is not a recording resume position.
+        import os, time
+        os.utime(root/'tmp/live-volume', (time.time() - 10, time.time() - 10))
+        with patch.object(hf, 'ROOT', root):
+            self.assertIsNone(self.c.view()['playing']['volume'])
 
     def test_player_env(self):
         seen = {}

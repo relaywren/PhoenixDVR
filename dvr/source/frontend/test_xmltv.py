@@ -193,6 +193,100 @@ class XMLTVTests(unittest.TestCase):
         self.worker.run_once()
         self.assertEqual(self.api.saves, [])
 
+    def test_lcn_mapping_preserves_manual_choices_and_channel_metadata(self):
+        self.enable(mapping={'b'*32: ''})
+        self.api.channels[0].update(number='10.0', name='Different broadcast label')
+        self.api.channels[1]['number'] = 20
+        self.worker.retrieve = lambda *args: FEED.replace(b'<display-name>Channel One',
+            b'<lcn>10</lcn><display-name>Channel One').replace(b'<display-name>Channel Two',
+            b'<lcn>20</lcn><display-name>Channel Two')
+        before = copy.deepcopy(self.api.channels)
+        result = self.worker.run_once()
+        self.assertEqual(result['mapped'], 1)
+        self.assertEqual(result['channel_mappings']['a'*32]['method'], 'lcn')
+        self.assertEqual(result['channel_mappings']['b'*32]['method'], 'excluded')
+        for old, new in zip(before, self.api.channels):
+            self.assertEqual((old['name'], old['number']), (new['name'], new['number']))
+        for sent in self.api.sent:
+            self.assertEqual(sent.findall('channel/lcn'), [])
+
+    def test_ambiguous_lcn_needs_name_or_manual_selection(self):
+        tree, catalogue = xmltv.parse_feed(FEED.replace(b'<display-name>', b'<lcn>22</lcn><display-name>'))
+        channel = {'uuid': 'a', 'number': 22, 'name': 'Unrelated'}
+        self.assertEqual(xmltv.match_channels([channel], tree, catalogue, {})[0], {})
+        channel['name'] = 'Channel Two'
+        self.assertEqual(xmltv.match_channels([channel], tree, catalogue, {})[0], {'a': 'two'})
+        self.assertEqual(xmltv.match_channels([channel], tree, catalogue, {'a': 'one'})[0], {'a': 'one'})
+        self.assertEqual(xmltv.match_channels([channel], tree, catalogue, {'a': 'missing'})[0], {})
+
+    def test_alias_names_and_duplicate_broadcast_channels_share_guide(self):
+        tree, catalogue = xmltv.parse_feed(FEED.replace(b'Channel One', b'7Bravo VIC'))
+        channels = [{'uuid': 'a', 'name': '7Bravo Melbourne', 'number': 75},
+                    {'uuid': 'b', 'name': '7Bravo VIC', 'number': 65}]
+        chosen, details = xmltv.match_channels(channels, tree, catalogue, {})
+        self.assertEqual(chosen, {'a': 'one', 'b': 'one'})
+        self.assertEqual(details['a']['method'], 'normalized_name')
+        catalogue['two'] = ['7Bravo Victoria']
+        self.assertNotIn('a', xmltv.match_channels(channels, tree, catalogue, {})[0])
+        self.assertNotEqual(xmltv.channel_name('9Gem HD'), xmltv.channel_name('9Gem'))
+        for invalid in (0, None, True, '10.1', -1):
+            self.assertIsNone(xmltv.channel_number(invalid))
+
+    def test_module_ids_can_change_while_only_mode_preserves_original_states(self):
+        self.enable('only')
+        self.worker.run_once()
+        self.api.nodes = {'new-' + key: value for key, value in self.api.nodes.items()}
+        self.api.saves.clear()
+        self.enable('supplement')
+        self.worker.run_once()
+        self.assertTrue(self.api.nodes['new-eit']['enabled'])
+        self.assertFalse(self.api.nodes['new-other']['enabled'])
+        self.assertFalse(any(n['uuid'] in ('external', 'eit', 'other') for n in self.api.saves))
+        self.enable('off')
+        self.worker.run_once()
+        self.assertFalse(self.api.nodes['new-external']['enabled'])
+        self.assertEqual(self.api.nodes['new-external']['priority'], 3)
+
+    def test_legacy_missing_module_ids_are_archived_without_guessing_ota_states(self):
+        self.enable()
+        self.worker.run_once()
+        state = xmltv.read(self.worker.journal, {})
+        for node in state['ota'] + [state['xmltv']]:
+            node.pop('module_type'); node.pop('module_name')
+        xmltv.write(self.worker.journal, state)
+        self.api.nodes = {'new-' + key: value for key, value in self.api.nodes.items()}
+        self.api.saves.clear()
+        self.worker.run_once()
+        self.assertTrue(self.api.nodes['new-eit']['enabled'])
+        self.assertFalse(self.api.nodes['new-other']['enabled'])
+        archive = xmltv.read(self.store.base/'xmltv-orphaned-modules.json', [])
+        self.assertEqual({n['uuid'] for n in archive}, {'eit', 'other'})
+        self.enable('off')
+        self.worker.run_once()
+        self.assertFalse(self.api.nodes['new-external']['enabled'])
+        self.assertEqual(self.api.nodes['new-external']['priority'], 3)
+
+    def test_remote_selects_alternative_feed_and_displays_safe_label(self):
+        menu = frontend.Menu(self.api)
+        menu.epg_settings = EPGSettings(self.store)
+        menu.enter('epg-feeds')
+        menu.selection = [item[1] for item in menu.items].index('xmltv-net-melbourne')
+        menu.command('OK')
+        self.assertEqual(self.store.config()['url'], xmltv.EXTRA_FEEDS['xmltv-net-melbourne'][1])
+        self.assertEqual(self.store.config()['mode'], 'off')
+        menu.enter('epg-settings')
+        self.assertEqual(menu.items[0][0], 'Feed: Melbourne (XMLTV.net)')
+        self.assertEqual(xmltv.feed_label('https://example.org/private?token=secret'), 'example.org')
+
+    def test_full_provider_region_catalogue_retains_special_filenames(self):
+        self.assertEqual(len(xmltv.EXTRA_FEEDS), 51)
+        for label, filename in xmltv.XMLTV_NET_REGIONS:
+            address = 'https://xmltv.net/xml_files/' + filename + '.xml'
+            self.assertEqual(xmltv.EXTRA_FEEDS['xmltv-net-' + filename.casefold()],
+                             (label + ' (XMLTV.net)', address))
+        self.assertIn('xmltv-net-remote_central', xmltv.EXTRA_FEEDS)
+        self.assertIn('xmltv-net-goldcoast', xmltv.EXTRA_FEEDS)
+
 
 if __name__ == '__main__':
     unittest.main()

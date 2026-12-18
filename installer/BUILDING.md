@@ -21,14 +21,14 @@ The approved direct-Ethernet diagram is embedded losslessly in
 `src/ConnectionDiagram.cs`, like the existing logo, so source-only exports can
 reproduce it without external artwork files. It appears only on the default
 Connect your DVR page.
-The DVR application remains build44; only setup scripts and Windows UI changed.
+The current companion DVR runtime is build50, including HDMI audio, LCN-based XMLTV,
+post-scan guide selection, series tabs and buffer-channel focus.
 Visible UI names are version independent. Package validation still pins the
 reviewed companion payload; accepting independently published future packages
 without rebuilding the EXE requires a separate authenticated package contract.
 
-For the combined installer, put the build44 companion installer at
-`inputs/installer.zip`, then use the dedicated importer rather than regenerating
-the DVR payload:
+For the combined installer, put the matching build50 companion installer at
+`inputs/installer.zip`, then use the dedicated importer to reproduce the reviewed USB payload exactly:
 
 ```powershell
 python tools/import-learning-payload.py --archive inputs/installer.zip --output build/usb-payload
@@ -42,18 +42,17 @@ derived from the hardware-tested stock connection prototype; its runtime is
 limited to the selected PC address and DVR peer. A self-signed server certificate
 is generated for learned names without modifying trust stores.
 
-Legacy runtime development commands below rebuild DVR assets and are not the
-way to reproduce this pinned combined package. No native or DVR component
-is recompiled for the Windows-only consolidation. Run the boot/environment, existing
-installer, browser and source-export checks before packaging. Record this reuse
-and the remaining integrated hardware-validation limit explicitly.
+For runtime changes, use the development assembly commands below, regenerate all
+nested checksums, and pin the reviewed payload/clean-boot SHA-256 in LearningRelease.cs
+and import-learning-payload.py before building the combined installer. Native outputs
+can be reused only when every native input/output hash matches its source lock.
 
 ## Requirements
 
 For the manual-address factory test package, add `-FactoryTest` to `tools/build.ps1`.
 This produces Windows revision `build44-ipfix1` (file version `2026.12.15.4402`)
 and opens the factory installer by default. The stock-browser flow remains
-available with `--learning`. Import the unchanged build44 USB payload with the
+available with `--learning`. Import the matching reviewed USB payload with the
 dedicated importer above; do not rebuild DVR components for this Windows fix.
 
 - 64-bit Windows with Windows PowerShell and .NET Framework 4.x build tools.
@@ -325,7 +324,7 @@ sidecars for every archive. Release/version metadata must identify the same buil
 The DHCP4 setup payload includes count-only dependency verification/copy progress.
 Prepare the USB with this companion package to receive the new on-device scripts;
 previous DHCP1-3 sticks retain their older messages and do not match this payload
-pin. DVR application images remain build44. Detailed dependency selections remain
+pin. Current DVR application images are build50. Detailed dependency selections remain
 in the diagnostic report; normal progress uses file X of Y.
 
 The DHCP6 companion carries the neutral-text runtime revision. Native binaries
@@ -349,14 +348,14 @@ API symbols. Keep release-audit exceptions hash-verified and report upstream
 matches separately. The exception does not cover Phoenix-authored wrappers,
 documentation or UI, and does not waive integrity, signature or other release
 checks.
-Release versions and package names use build44 without editorial suffixes.
+Release versions and package names use build50 without editorial suffixes.
 
 Build with `tools/build.ps1` for the single combined installer. Its home page
 retains setup, updater and repair. New-device setup defaults to the automatic
 isolated Ethernet method; **Use Legacy Installer** on the preparation page selects
 the preserved remote-control flow. Publish one installer ZIP, with its source
 companions and signed update, rather than separate standard/legacy downloads.
-The DVR payload is unchanged by this Windows UI consolidation.
+This release bundles the accepted build50 DVR code with the combined Windows UI.
 
 PNG setup illustrations are reproducible with `tools/render-setup-art.ps1`.
 The tool generates shaded assets and embeds their pixel-only PNG bytes into

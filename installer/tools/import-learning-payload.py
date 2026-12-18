@@ -1,11 +1,11 @@
-"""Import the unchanged build44 payload for the learning-connection installer."""
+"""Import the reviewed matching payload for the direct-connection installer."""
 import argparse
 import hashlib
 import json
 from pathlib import Path
 import zipfile
 
-PAYLOAD_SHA = 'e2fa7544c5ecce5aab8e81a354d57c17634baa3fbb604f99dc34af0004f076e5'
+PAYLOAD_SHA = 'e9642fbd0e28728cca36445e21ec56ab99c36f89bddef26eb198a34da091d98f'
 
 def import_payload(archive, output):
     output = Path(output)
@@ -19,7 +19,7 @@ def import_payload(archive, output):
         prefix = name[:-len('payload.json')]
         manifest = source.read(name)
         if hashlib.sha256(manifest).hexdigest() != PAYLOAD_SHA:
-            raise ValueError('The original build44 payload is required')
+            raise ValueError('The reviewed companion payload is required')
         files = {'payload.json': manifest}
         for row in json.loads(manifest)['Files']:
             relative = row['Path']
@@ -34,7 +34,7 @@ def import_payload(archive, output):
         target = output/relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-    return {'files': len(files), 'build44_payload_unchanged': True}
+    return {'files': len(files), 'reviewed_payload_unchanged': True}
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)

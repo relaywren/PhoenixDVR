@@ -1,6 +1,10 @@
 /* Native Debian tests: no vendor libraries, no hardware, no eMMC access.
  * Build: gcc -DMUXES_FILE='"test-muxes.txt"' ... test-manager.c (see test.sh). */
 #define PHOENIX_MOCK_TEST 1
+#define PHOENIX_HDMI_AUDIO_FILE "test-hdmi-audio.txt"
+#define LIVE_VOLUME_FILE "test-volume.txt"
+#define LIVE_VOLUME_KEYS "test-volume-keys.txt"
+#define LIVE_VOLUME_STATUS "test-live-volume.txt"
 #include "manager.c"
 #ifdef NDEBUG
 #error Mock tests require assertions; compile with -UNDEBUG
@@ -101,7 +105,94 @@ static void test_leds(void){
     gpio_set=NULL;
     puts("PASS front-panel LED and GPIO endpoints");
 }
+
+static U volume_settings[NEXUS_SimpleAudioDecoderSettings_SIZE / 4 + 8];
+static int volume_result;
+static void fake_audio_get(void *audio, void *settings) {
+    (void)audio; memcpy(settings, volume_settings, sizeof volume_settings);
+}
+static int fake_audio_set(void *audio, const void *settings) {
+    (void)audio;
+    if (!volume_result) memcpy(volume_settings, settings, sizeof volume_settings);
+    return volume_result;
+}
+static int volume_ir_at, volume_ir_released;
+static int fake_volume_codes(void *input, void *buffer, unsigned maximum, unsigned *count) {
+    (void)input; assert(maximum == 1);
+    U *code = buffer;
+    *count = volume_ir_at < 5 ? 1 : 0;
+    if (!*count) return 0;
+    code[NEXUS_InputRouterCode__deviceType / 4] = volume_ir_at == 1 ? 1 : 0;
+    code[NEXUS_InputRouterCode__data__irInput__code / 4] = volume_ir_at == 4 ? 0x1234 : 0xfc03fb04;
+    code[NEXUS_InputRouterCode__data__irInput__mode / 4] = volume_ir_at == 2 ? 0 : 16;
+    ((unsigned char *)code)[NEXUS_InputRouterCode__data__irInput__repeat] = volume_ir_at == 3;
+    volume_ir_at++;
+    return 0;
+}
+static void fake_volume_release(void *input) { assert(input == (void *)2); volume_ir_released++; }
+static void test_live_volume(void) {
+    unlink(PHOENIX_HDMI_AUDIO_FILE);
+    unlink(LIVE_VOLUME_FILE); unlink(LIVE_VOLUME_KEYS); unlink(LIVE_VOLUME_STATUS);
+    struct live_dec d = {0};
+    d.audio_mode = NxClient_AudioOutputMode_ePcm;
+    live_volume_load(&d);
+    assert(d.volume == 20 && !d.muted && d.volume_keys[0] == 0xfd02fb04);
+    d.audio = (void *)1; d.astarted = 1;
+    adec_get = fake_audio_get; adec_set = fake_audio_set;
+    live_volume_key(&d, 0xfc03fb04);
+    assert(d.volume == 19 && !d.muted);
+    for (int part = 0; part < 3; part++) {
+        int32_t *matrix = (int32_t *)((unsigned char *)volume_settings + part * 0x1c8 + 0xb0);
+        assert(matrix[0] == live_volumes[19] && matrix[1] == 0 && matrix[9] == live_volumes[19]);
+    }
+    live_volume_key(&d, 0xf609fb04);
+    assert(d.muted && ((unsigned char *)volume_settings)[0x1b0] == 1);
+    struct live_dec next = {0}; live_volume_load(&next);
+    assert(next.volume == 19 && next.muted);  /* channel change / return from playback */
+    unsigned before = live_volume_tick;
+    volume_result = 7;
+    live_volume_key(&d, 0xfd02fb04);
+    assert(d.volume == 19 && d.muted && live_volume_tick == before);
+    volume_result = 0;
+    live_volume_key(&d, 0xfd02fb04);
+    assert(d.volume == 20 && !d.muted);
+    live_volume_key(&d, 0xfd02fb04); assert(d.volume == 20);
+    d.volume = 0;
+    live_volume_key(&d, 0xfc03fb04); assert(d.volume == 0);
+    FILE *f = fopen(LIVE_VOLUME_STATUS, "r"); char line[160];
+    assert(f && fgets(line, sizeof line, f)); fclose(f);
+    assert(strstr(line, "VOL=0 MUTE=0 VTICK="));
+    before = live_volume_tick;
+    live_volume_key(&d, 0x1234); assert(live_volume_tick == before);
+    d.volume = 20; d.input = (void *)2;
+    live_input_codes = fake_volume_codes;
+    live_volume_poll(&d);
+    assert(d.volume == 19 && live_volume_tick == before + 1);  /* only one real NEC press */
+    d.audio_mode = NxClient_AudioOutputMode_eAuto;
+    before = live_volume_tick;
+    live_volume_key(&d, 0xfd02fb04);
+    assert(d.volume == 19 && live_volume_tick == before);
+    assert(!live_volume_apply(&d) && volume_settings[0xb0 / 4] == 0x800000);
+    d.audio_mode = NxClient_AudioOutputMode_ePcm;
+    d.audio = NULL; d.astarted = 0;
+    live_input_release = fake_volume_release;
+    live_stop(&d);
+    assert(volume_ir_released == 1 && !d.input && access(LIVE_VOLUME_STATUS, F_OK));
+    live_input_codes = NULL; live_input_release = NULL;
+    f = fopen(LIVE_VOLUME_KEYS, "w"); assert(f); fputs("\n", f); fclose(f);
+    live_volume_load(&d); assert(!d.volume_keys[0] && !d.volume_keys[1] && !d.volume_keys[2]);
+    f = fopen(LIVE_VOLUME_FILE, "w"); assert(f); fputs("99 1\n", f); fclose(f);
+    live_volume_load(&d); assert(d.volume == 20 && !d.muted);
+    f = fopen(LIVE_VOLUME_KEYS, "w"); assert(f); fputs("11,,33\n", f); fclose(f);
+    live_volume_load(&d); assert(d.volume_keys[0] == 0x11 && !d.volume_keys[1] && d.volume_keys[2] == 0x33);
+    f = fopen(LIVE_VOLUME_KEYS, "w"); assert(f); fputs("123456789,22,33\n", f); fclose(f);
+    live_volume_load(&d); assert(!d.volume_keys[0] && !d.volume_keys[1] && !d.volume_keys[2]);
+    unlink(LIVE_VOLUME_FILE); unlink(LIVE_VOLUME_KEYS); unlink(LIVE_VOLUME_STATUS);
+    adec_get = NULL; adec_set = NULL;
+    puts("PASS live volume: decoder matrices, mute, limits, handover, opt-out, failed saves");
+}
 int main(void) {
+    test_live_volume();
     /* PAT rewrite for one service keeps TSID and gets a valid CRC. */
     struct profile one={191625000,0x1234,0x100,0,{0}};
     unsigned char q[188];memset(q,0xff,sizeof q);

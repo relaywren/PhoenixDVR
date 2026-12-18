@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import threading
 import time
+from xmltv import Store, EXTRA_FEEDS, read, write
 
 class InitialSetup:
     def __init__(self, base=Path('/mnt/recording-disk/phoenix-pvr/settings'), launcher=None):
@@ -15,6 +16,8 @@ class InitialSetup:
         self.launcher = launcher or self._launch
         self.lock = threading.Lock()
         self.process = None
+        self.epg = self.base/'setup-epg.json'
+        self.message = ''
 
     def _read(self):
         try:
@@ -37,7 +40,22 @@ class InitialSetup:
         if not self.pending.exists() and (not state or self.accepted.exists()):
             return None
         if state.get('state') == 'complete' and not self.pending.exists():
-            return dict(state, button='OK', heading='Configuration is complete !', message='Press OK to open the main menu.')
+            choice = read(self.epg, {'stage': 'choice', 'selection': 0})
+            stage, selection = choice['stage'], choice.get('selection', 0)
+            if stage != 'complete':
+                items = ([('Enable XMLTV', 'enable'), ('Use only the over the air guide', 'aerial')]
+                         if stage == 'choice' else [(label, key) for key, (label, _) in EXTRA_FEEDS.items()])
+                selection = max(0, min(len(items)-1, selection))
+                start = selection // 6 * 6
+                return dict(state, state='epg-choice', stage=stage, button='OK',
+                    heading='Programme guide' if stage == 'choice' else 'Select your XMLTV region',
+                    message=self.message or ('Should I enable an XMLTV feed for more accurate programme guide information, or use only the over the air guide?'
+                        if stage == 'choice' else 'Select your region. XMLTV will supplement the over the air guide.'),
+                    detail='Use Up/Down to select, then press OK. Back returns to the guide choice.' if stage != 'choice' else 'Use Up/Down to select, then press OK.',
+                    choices=[label for label, _ in items[start:start+6]], selected=selection-start,
+                    position=selection+1, count=len(items))
+            return dict(state, button='OK', heading='Configuration is complete !',
+                message=choice.get('message', '') + ' Press OK to open the main menu.')
         if state.get('state') == 'running':
             if self._alive(state):
                 return dict(state, button='', heading='Setting up Phoenix')
@@ -58,10 +76,42 @@ class InitialSetup:
         finally:
             log.close()
 
-    def action(self):
+    def action(self, command='OK'):
         with self.lock:
             state = self.view()
             if state is None or state.get('state') == 'running':
+                return
+            if state.get('state') == 'epg-choice':
+                choice = read(self.epg, {'stage': 'choice', 'selection': 0})
+                stage, selection = choice['stage'], choice.get('selection', 0)
+                items = [('Enable XMLTV', 'enable'), ('Use only the over the air guide', 'aerial')] if stage == 'choice' else [
+                    (label, key) for key, (label, _) in EXTRA_FEEDS.items()]
+                self.message = ''
+                if command in ('UP', 'DOWN', 'LEFT', 'RIGHT'):
+                    selection = max(0, min(len(items)-1, selection + {'UP': -1, 'DOWN': 1, 'LEFT': -6, 'RIGHT': 6}[command]))
+                    write(self.epg, {'stage': stage, 'selection': selection})
+                elif command == 'BACK' and stage != 'choice':
+                    write(self.epg, {'stage': 'choice', 'selection': 0})
+                elif command == 'OK':
+                    key = items[selection][1]
+                    if key == 'enable':
+                        write(self.epg, {'stage': 'regions', 'selection': 0})
+                    else:
+                        try:
+                            store = Store(self.base)
+                            config = store.config()
+                            if key == 'aerial':
+                                config['mode'] = 'off'
+                                message = 'Using the over the air programme guide.'
+                            else:
+                                config.update(mode='supplement', url=EXTRA_FEEDS[key][1], mapping={})
+                                message = 'XMLTV enabled. Guide information will update in the background.'
+                            store.save(config)
+                            write(self.epg, {'stage': 'complete', 'message': message})
+                        except (OSError, ValueError):
+                            self.message = 'Could not save guide settings. Press OK to retry.'
+                return
+            if command != 'OK':
                 return
             if state.get('state') == 'complete':
                 self.accepted.touch()

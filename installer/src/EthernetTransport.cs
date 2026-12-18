@@ -198,7 +198,7 @@ namespace PhoenixSetup {
    File.WriteAllText(Path.Combine(folder,"original-device.json"),Json.Write(new{review=Review,cid_sha256=cidSha,stock_ip=Box.Address,source="learning-stock"}));return Review;
   }
   public void PrepareStockBoot(string payload){
-   LearningRelease.RequireBuild44(payload);
+   LearningRelease.RequireReviewedPayload(payload);
    if(terminal==null||Review==null)throw new IOException("Connect and review the stock DVR first.");
    if(stockExpected!=null){Require(stockExpected,"stock-boot-rechecked");return;}
    byte[] random=new byte[32];using(var rng=RandomNumberGenerator.Create())rng.GetBytes(random);
@@ -216,7 +216,7 @@ namespace PhoenixSetup {
    progress("USB boot settings verified in both copies. Ready to verify the USB stick.");
   }
   public void ContinueStockInstall(string payload,Func<Dictionary<string,object>,string> configuration,Action<Dictionary<string,object>> events,Func<string> recoveryKey,Func<Dictionary<string,object>,bool> retry){
-   LearningRelease.RequireBuild44(payload);
+   LearningRelease.RequireReviewedPayload(payload);
    if(stockSaved==null||stockExpected==null||terminal==null)throw new IOException("Prepare the stock USB boot settings first.");
    Require(stockExpected,"stock-before-usb");
    if(Hash(Encoding.ASCII.GetBytes(terminal.Run("cat /sys/class/block/mmcblk0/device/cid").Trim()))!=cidSha)throw new IOException("Device identity changed. Reboot was not requested.");
@@ -300,7 +300,7 @@ namespace PhoenixSetup {
    while((usbMount=FindUsbMount())==null){
     string help="We can't find the Phoenix USB stick in the DVR.\n\nPlug the prepared USB stick into the rear USB port, on the back of the DVR (not the front). Wait about 15 seconds, then press Try again.\n\nNothing on the DVR has been changed.";
     if(retry==null||!retry(new Dictionary<string,object>{{"event","paused"},{"code","usb-missing"},{"message",help}}))throw new IOException("The Phoenix USB stick wasn't found. This attempt stopped before changing the DVR. Insert the prepared stick after device discovery, then try again.");
-    token.ThrowIfCancellationRequested();progress("Looking for the USB stick again…");
+    token.ThrowIfCancellationRequested();progress("Looking for the USB stick againâ€¦");
    }
    string route=BootSlots.Entry("b",Review.Kernel,Review.Rootfs),entry=BootSlots.Entry("i",Review.Kernel,Review.Rootfs),startup=BootSlots.Startup(Review.Kernel,Review.Rootfs);
    foreach(string file in new[]{"stage1.sh","stage2.py","harvest.py","network-bridge.py","recovery.py","slots.py",Path.GetFileName(route),Path.GetFileName(entry)})if(Hash(terminal.ReadFile(usbMount+"/phoenix/"+file))!=Json.Sha(Path.Combine(payload,"phoenix",file)))throw new IOException("USB readback mismatch: "+file+". Prepare the current slot-aware USB payload.");

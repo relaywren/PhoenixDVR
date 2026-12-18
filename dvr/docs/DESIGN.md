@@ -1,5 +1,61 @@
 # Runtime design
 
+## Volume keys and direct live audio
+
+When settings/volume-keys is absent, playback uses the previously discovered NEC
+mapping fd02fb04,fc03fb04,f609fb04 (up, down, mute). A valid override remains supported;
+an empty file explicitly disables the DVR volume keys. Malformed/unreadable files
+disable the keys. Startup writes the validated mapping into chroot /tmp/volume-keys
+for the tuner manager. This mapping is specific to the previously tested remote's
+TV programming; other programmed remotes need their actual NEC codes.
+
+The live decoder allocates its own optional input client, handles only those volume
+codes, and releases it with its decoder allocation before buffered playback takes
+over. Missing input APIs do not prevent decoding. All live decoder settings changes
+run on its worker thread. The player and manager share chroot /tmp/player-volume
+as a level/mute pair: 0 through 20, 20 at unity and 0 silent. The shared curve uses
+squared amplitude: level 10 is quarter amplitude (-12 dB), about 8 dB above the
+original 2 dB-per-step curve. Low settings remain quiet, with finer steps at the
+upper end. The native player, live decoder and fallback preload share the table. Up/down
+clear mute. All three decoder matrices receive the selected diagonal gain and mute;
+the NxClient server-wide decibel settings are never changed. A rejected live decoder
+change preserves the previous logical/saved level. This is session state, shared
+across channels and playback handovers, and resets when the chroot's tmp is cleared.
+
+Direct live publishes atomic, freshness-limited /tmp/live-volume feedback. The menu
+keeps it separate from player position, preserving the LIVE programme bar and normal
+fade. Volume feedback also refreshes with a menu overlay and resets its event counter
+comparison when decoder ownership changes. The live worker reloads the saved volume
+on every decoder acquisition, including return from pause/recording playback.
+
+Host mocks and ARM linking validate the control path, not audible attenuation.
+Hardware acceptance must confirm PCM volume on actual HDMI outputs and audio codecs;
+see BUILDING.md. The frontend and rebuilt tuner manager must ship together.
+The initial live hardware test confirmed Mute and indicator updates, while gain
+steps remained inaudible. API success is not an attenuation acceptance criterion.
+Additional source logging reads the matrix back through the same handle after
+SetSettings to distinguish stored gain from audible output routing.
+
+HDMI Auto mode can select Dolby passthrough even when the application starts only
+the primary decoder with no encoder/secondary path. The audio server's actual
+output status must be checked; decoder setup alone does not prove PCM output.
+Settings > HDMI Audio offers PCM (default) and Dolby Passthrough. The selected mode
+persists in viewing.json. Focusing Dolby Passthrough shows "Volume controlled by TV
+in this mode" in the sidebar. The frontend atomically synchronizes the preference
+to chroot /tmp/hdmi-audio on startup and save. Native clients check it while running,
+so a menu-over-live mode change takes effect without a restart. The fallback player
+receives the same preference in its launch environment.
+
+The shared audio-routing helper selects PCM for DVR volume, or Auto for Dolby
+Passthrough: supported Dolby formats pass through, while other formats retain the
+server's safe PCM fallback. Passthrough disables DVR volume/mute keys and the DVR
+indicator, and resets decoder gain/mute to unity/unmuted; the last PCM level/mute
+is retained for switching back. The helper preserves gain, delay, channel and other
+output fields. Settings
+are read fresh before every write/retry: the first word is sequenceNumber, so a
+stale whole-settings snapshot can be rejected. The settings offsets and output-mode
+enums in audio-routing-abi.h are generated from the matching audio server's DWARF.
+
 ## Required target firmware files
 
 Installation and display startup require the necessary target files and accept
@@ -167,7 +223,16 @@ fallback (/data/native-frontend/player containing 'vendor').
 Australian and European DVB-T plans are search ranges, not preset
 transmitter lists or support for other broadcast standards.
 
-The frontend exposes Welcome, progress, retry and completion states. Settings,
+The frontend exposes Welcome, progress, retry and completion states.
+After successful channel mapping, first-run setup asks whether to enable XMLTV
+or use only the over the air guide. XMLTV opens all 51 provider regions and saves
+the chosen feed in supplement mode through the existing persistent importer.
+Aerial-only saves mode off. Up/Down select, Left/Right page the region list and
+Back returns to the guide choice without repeating the scan. The choice and
+region position survive restarts. Setup completes after the choice is saved;
+guide downloads run in the background. Accepted installations are not prompted again.
+
+Settings,
 Tvheadend configuration, recordings and indexes live under
 `/mnt/recording-disk/phoenix-pvr`. Replacing the core must preserve this store.
 HDMI defaults to 1080p50 and Chromium uses a Phoenix profile. Stock browser
@@ -178,7 +243,8 @@ installed frontend's `version.txt` and the current eth0 IPv4 address, refreshed
 while open. It works without the Tvheadend backend and reports missing network
 connectivity clearly. Back returns through Settings to the home selection.
 
-Settings → EPG settings lists regions from https://i.mjh.nz/au/ using only direct
+Settings → EPG settings includes 51 XMLTV.net regions with HTTPS feed URLs and
+lists regions from https://i.mjh.nz/au/ using only direct
 child directory links. Cached choices and bundled defaults support offline
 selection. The TV remote selects a region and mode without text entry. Selecting
 a feed keeps the current mode; a new installation stays on aerial EPG until the
@@ -190,8 +256,12 @@ and backend restart cleanup. It uses the existing local authenticated API and
 external XMLTV Unix socket, without restarting Tvheadend or interrupting tuners.
 Downloads and expanded gzip responses are capped at 32 MiB; malformed/empty feeds
 and entity declarations are rejected before configuration changes. It imports
-only channels matched by an unambiguous, case-insensitive display name or an
-explicit channel assignment. The Channel mapping page lists the downloaded feed
+only channels matched by an explicit channel assignment, unique positive integer
+LCN, or unique case-insensitive display name, in that order. If no LCN exists,
+names can also match after punctuation and trailing region labels are removed;
+HD markers remain significant. Duplicate LCNs require a distinguishing name or
+manual assignment. Manual exclusions and missing manual source IDs never fall
+back to automatic matching. The Channel mapping page lists the downloaded feed
 catalogue and supports automatic matching and exclusion. Channel names, numbers
 and icons are preserved. Feed selection resets manual assignments for the region.
 
@@ -205,6 +275,12 @@ the previous module, channel and source options before changes; aerial-only mode
 restores them. Supplement mode restores previous aerial module enable states even
 when the selected feed is offline. Settings and status live in persistent
 settings/xmltv*.json; the code overlay contains no user feed or channel choices.
+Module snapshots retain type/name identity because grabber UUIDs change after
+backend restarts. Legacy stale aerial snapshots without identity are archived in
+xmltv-orphaned-modules.json; current module states are retained rather than
+guessing the old mapping. The unique External/XMLTV module can be rebound safely.
+Refresh status records the mapping method for every enabled channel and the
+mapped/total count. Feed LCNs are used only for matching, never to renumber channels.
 
 Required target configuration uses presence-only dependency entries because its
 contents may vary by device. Source-to-copy hashes remain verified locally.
@@ -324,6 +400,62 @@ host tests do not prove compatibility with every firmware version.
 - preview33: the guide over live TV hides the menu list behind it, and Settings >
   Restart (with confirmation) ends playback and runs an init-managed reboot (data-stop
   first), as Power off does for a shutdown.
+
+## Scheduled recording controls
+
+Settings > Scheduled Recording Options edits the installation's default DVR
+profile. The native TVH default already exists after provisioning and has a blank
+name; reuse its configured UUID rather than create a competing recording profile.
+If no default/configured profile is available, create a named `default` profile
+with Phoenix's recordings directory. Settings remain in TVH's persistent store.
+The controls map to `record` (series duplicate handling), `removal-days` (file retention, distinct from recording
+log retention), `remove-after-playback`, `pre-extra-time` and `post-extra-time`.
+Class metadata and `idnode/load?meta=1` supply the available enum keys, labels,
+current values and read-only state. Popups send only the selected field through
+`idnode/save`; Back/Cancel performs no write. Unsupported fields are explained.
+
+Scheduled recordings has Upcoming Recordings and Series Recordings tabs; Left/Right
+switch tabs and retain each list position. Upcoming contains individual scheduled
+episodes, including series matches. Series contains every autorec definition,
+including rules with no upcoming matches. OK on an upcoming episode edits that
+episode's padding. OK on a series rule edits its `start_extra`/`stop_extra`, `btype` and `record` duplicate
+handling. The new/all episode labels use the server's broadcast-type enum keys,
+and retain its other choices including unknown/repeat handling. Newness depends
+on EPG flags, independently of duplicate detection. Series rules without upcoming
+matches remain in the series tab. Season controls require writable `minseason` and
+`maxseason`: current season sets both to the selected programme's EPG season;
+all seasons clears both. Season metadata is read from numeric fields, episode
+display text or the associated EPG broadcast. No season is inferred from titles.
+The UI explains missing metadata and TVH's allowance for unknown-season events.
+
+Red opens a confirmation with Cancel selected. One booking uses
+`dvr/entry/cancel`; deleting a series validates its UUID against the autorec grid
+and uses `idnode/delete`, removing future matches while retaining recorded files.
+Active-entry cancellation is described as stopping that recording. Both booking
+caches are cleared after cancellation so a subsequent booking can be made again.
+Existing revision, standby and playback guards also apply on the scheduled page.
+
+New series rules store the show title in Name and retain the separate escaped
+matching expression or broadcast series link. Lists prefer Name; old unnamed
+literal-title rules are displayed as readable titles without modifying their
+match expressions. New default DVR profiles use duplicate handling 14, the
+backend's "All: Record if EPG/XMLTV indicates it is a unique programme" choice.
+Series rules continue to inherit the profile unless explicitly overridden.
+
+Opening Live TV or the EPG focuses the channel whose pause-buffer writer is
+currently running, including a background capture while menus are open. No tuner
+change occurs until the user selects playback. The grid carries the opening focus
+through asynchronous loading and cached windows; subsequent navigation and returns
+from programme details retain the user's position. Dead/stopped buffers do not
+override selection.
+
+Finished indexed local playback reports an incremented TVH `playcount` when its
+position is within the existing end-of-recording threshold. Partial playback and
+active recordings are excluded. This enables TVH's own played-file removal timer
+for local playback; its Forever retention protection remains authoritative.
+
+API reference: https://docs.tvheadend.org/documentation/development/json-api/api-description/dvr
+and https://docs.tvheadend.org/documentation/development/json-api/api-description/idnode.
 
 ## Frontend Digest authentication recovery
 

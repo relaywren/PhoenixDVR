@@ -29,14 +29,14 @@ class LearningImportTests(unittest.TestCase):
             archive, pin, data = self.fixture(root)
             with patch.object(importer, 'PAYLOAD_SHA', pin):
                 result = importer.import_payload(archive, root/'out')
-            self.assertTrue(result['build44_payload_unchanged'])
+            self.assertTrue(result['reviewed_payload_unchanged'])
             self.assertEqual((root/'out/phoenix/stage1.sh').read_bytes(), data)
 
     def test_wrong_release_is_refused_before_creating_output(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             archive, _, _ = self.fixture(root)
-            with self.assertRaisesRegex(ValueError, 'original build44'):
+            with self.assertRaisesRegex(ValueError, 'reviewed companion'):
                 importer.import_payload(archive, root/'out')
             self.assertFalse((root/'out').exists())
 

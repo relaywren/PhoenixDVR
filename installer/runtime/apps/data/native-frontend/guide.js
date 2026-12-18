@@ -19,6 +19,17 @@
     var chans = [], offset = 0, slot = 1800, span = 7200, skew = 0;
     var row = 0, top = 0, win = 0, anchor = 0;
     var picUrl = '';
+    var preferredChannel = '', entry = null;
+
+    function focusChannel() {
+        if (!preferredChannel) { return; }
+        for (var i = 0; i < chans.length; i++) {
+            if (chans[i].uuid === preferredChannel) {
+                row = i; top = Math.min(Math.floor(row / ROWS) * ROWS, Math.max(0, chans.length - ROWS));
+                preferredChannel = ''; return;
+            }
+        }
+    }
     var badIcons = {};            // logo URLs that failed to load: show the number instead
 
     function $(id) { return document.getElementById(id); }
@@ -60,6 +71,7 @@
             skew = data.now - Date.now() / 1000;
             offset = data.offset || 0; slot = data.slot || slot; span = data.span || span;
             chans = data.channels;
+            focusChannel(); preferredChannel = '';
             windows[data.start] = { events: data.events || {}, at: Date.now() };
             remember(data.start);
             if (data.start !== w) {                        // server clamped the window
@@ -290,13 +302,19 @@
     window.Guide = {
         init: function (handlers) { api = handlers; },
         visible: function () { return shown; },
-        show: function () {
+        show: function (view) {
+            view = view || {};
             var first = !started;
             shown = true;
             if (!/(^| )guide( |$)/.test(document.body.className)) {   // render() resets the class
                 document.body.className = (document.body.className + ' guide').replace(/^ /, '');
             }
             if (first) { started = true; win = minWin(); anchor = nowT(); row = 0; top = 0; }
+            if (first || entry !== view.guide_entry) {
+                entry = view.guide_entry;
+                preferredChannel = view.guide_channel || '';
+                if (preferredChannel) { win = minWin(); anchor = nowT(); focusChannel(); }
+            }
             if (win < minWin()) { win = minWin(); }
             ensure(win);
             draw();

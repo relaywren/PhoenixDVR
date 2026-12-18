@@ -36,10 +36,10 @@ namespace PhoenixSetup {
 #elif LEGACY_SETUP
   public const string App="build44-legacy";
 #else
-  public const string App="build44";
+  public const string App="build50";
 #endif
   public const bool UnifiedDefault=true;
-  public const string Phoenix="2026.12.17-build44";
+  public const string Phoenix="2026.12.19-build50";
  }
  public static class TimeZones {
   // Windows time zone ids mapped to the IANA names the box uses. Unknown zones fall back to Sydney.
@@ -675,7 +675,7 @@ namespace PhoenixSetup {
   void Prepare(){
    var disk=disks.SelectedItem as UsbDisk;if(disk==null){Status("Plug in a USB stick and choose it from the list.");return;}if(demo){usbReady=true;Go(pConnect);Status("Demo USB preparation complete.");return;}
    bool format=erase.Checked;if(format&&MessageBox.Show(this,"Erase everything on "+disk+"?\n\nCheck this is the right stick. Everything on it will be deleted.","Erase USB stick",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
-   string path=bundle.Text;Run(async token=>{await Task.Run(()=>{if(!legacyInstall)LearningRelease.RequireBuild44(path);Usb.Prepare(disk,path,format,token,Status);});usbReady=true;Go(pConnect);Status("The USB stick is ready. Unplug it from this computer.");});
+   string path=bundle.Text;Run(async token=>{await Task.Run(()=>{if(!legacyInstall)LearningRelease.RequireReviewedPayload(path);Usb.Prepare(disk,path,format,token,Status);});usbReady=true;Go(pConnect);Status("The USB stick is ready. Unplug it from this computer.");});
   }
   void Verify(){if(ports.SelectedItem==null){Status("Select the UART COM port.");return;}if(demo){Status("Demo adapter verified; board communication awaits boot output.");return;}string name=Convert.ToString(ports.SelectedItem);Run(async token=>{await Task.Run(()=>{using(var p=new SerialPort(name,115200,Parity.None,8,StopBits.One){DtrEnable=false,RtsEnable=false,Handshake=Handshake.None})p.Open();});Status("Adapter opens at 115200 8N1. Board communication is not yet confirmed.");});}
   void CaptureDevice(bool final){

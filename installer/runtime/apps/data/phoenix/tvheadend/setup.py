@@ -148,7 +148,7 @@ def seed(api, username, password, allowed, auto_lan=False):
     for cfg in api.grid('dvr/config/grid'):
         if not cfg.get('name'):  # the default profile has an empty name
             api.call('idnode/save', node={'uuid': cfg['uuid'], 'storage': RECORDINGS,
-                                          'storage-mfree': 1000, 'pathname': '$t$n.$x'})
+                                          'storage-mfree': 1000, 'pathname': '$t$n.$x', 'record': 14})
     if not network(api):
         api.call('mpegts/network/create', **{'class': 'iptv_auto_network', 'conf': {
             'networkname': NETWORK_NAME, 'url': PLAYLIST, 'enabled':False, 'max_streams': 3, 'max_timeout': 30,

@@ -214,6 +214,34 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
 #setup.error #setupMessage { color:#ffa37b; max-height:108px; overflow:hidden; }
 #setup.error #setupTrack, #setup.error #setupCount, #setup.error #setupSteps, #setup.error #setupFound { display:none; }
 
+/* The same remote navigation drives a centred popup for backend option lists. */
+body.recording-selector #list { left: 190px; width: 850px; padding: 16px;
+    background: #241c18; border: 2px solid #b98745; border-radius: 12px;
+    box-shadow: 0 0 0 1600px rgba(0,0,0,0.65); z-index: 10; }
+body.recording-selector #list li { height: 54px; margin-bottom: 6px; }
+body.recording-selector #list li .name { line-height: 54px; font-size: 25px; }
+body.recording-selector #meta { display: none; }
+#choiceNote { display: none; }
+body.recording-selector #choiceNote { display: block; position: absolute; left: 190px; top: 580px;
+    width: 880px; max-height: 78px; overflow: hidden; font-size: 19px; line-height: 26px; z-index: 11; }
+body.recording-selector #hints { top: 682px; }
+body.recording-selector #title, body.recording-selector #subtitle,
+body.recording-selector #hints, body.recording-selector #pager { z-index: 11; }
+</style>
+<style>
+#scheduleTabs { display: none; position: absolute; top: 127px; left: 60px; z-index: 12; }
+#scheduleTabs span { display: inline-block; padding: 7px 22px; color: #c7b6a8; background: #2f1c13; }
+#scheduleTabs span.active { color: #f6eee6; background: #b8320b; border-bottom: 3px solid #f5b42a; }
+body.scheduled-page #list { top: 183px; }
+#setupChoices { display: none; margin: 18px 0; }
+#setupChoices div { padding: 8px 16px; font-size: 24px; }
+#setupChoices div.selected { background: #b8320b; color: #f6eee6; }
+#setup.epg-choice #setupChoices { display: block; position: absolute; top: 210px; left: 0; width: 1100px; margin: 0; }
+#setup.epg-choice #setupChoices div { font-size: 22px; line-height: 26px; padding: 3px 16px; }
+#setup.epg-choice #setupHeading { font-size: 34px; line-height: 40px; }
+#setup.epg-choice #setupMessage { font-size: 24px; line-height: 30px; }
+#setup.epg-choice #setupDetail { font-size: 20px; line-height: 26px; }
+#setup.epg-choice #setupTrack, #setup.epg-choice #setupSteps, #setup.epg-choice #setupFound { display: none; }
 </style>
 <link rel="stylesheet" href="/guide.css">
 </head>
@@ -227,6 +255,7 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
   <div id="rule"></div>
 </div>
 <ul id="list"></ul>
+<div id="scheduleTabs" role="tablist" aria-label="Scheduled recordings"></div>
 <div id="meta">
   <div id="metaIcon"></div>
   <div id="metaKind"></div>
@@ -240,10 +269,11 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
  <div id="setupHeading"></div><div id="setupMessage" aria-live="polite"></div><div id="setupDetail"></div>
  <div id="setupTrack"><div id="setupFill"></div></div><div id="setupCount"></div>
  <div id="setupSteps"></div><div id="setupFound"><div id="setupFoundTitle"></div><div id="setupNames"></div></div>
- <button id="setupButton" type="button">Start</button>
+ <div id="setupChoices"></div><button id="setupButton" type="button">Start</button>
 </div>
 
 <div id="hints"><b>OK</b>Select<i></i><b>BACK</b>Return<i></i><b>&#9664; &#9654;</b>Page</div>
+<div id="choiceNote"></div>
 <div id="guide">
   <div id="gDay"></div><div id="gTimes"></div><div id="gNowTag"></div>
   <div id="gRows"></div><div id="gNow"></div><div id="gClock"></div>
@@ -289,7 +319,7 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
     var POWER_KEYS = { 93: 'TOGGLE', 91: 'ON', 92: 'OFF' };
     var GUIDE_KEYS = { 224: 1, 458: 1 };   // stock KEY_GUIDE; 458 = standard HbbTV Guide
     var MENU_KEYS = { 1073742338: 1, 36: 1 };   // stock KEY_MENU; Home for desktop preview
-    var RED_KEYS = { 403: 1 };                  // stock KEY_RED: delete on the recordings page
+    var RED_KEYS = { 403: 1 };                  // stock KEY_RED: delete recordings or schedules
     var STOP_KEYS = { 413: 1 };
     var LIVE_PAUSE_KEYS = { 1073741994: 1, 13: 1, 40: 1, 37: 1, 412: 1, 19: 1, 179: 1, 415: 1 };
     var NAMES = { ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
@@ -392,6 +422,15 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
         var total = +state.total || 0, current = +state.current || 0;
         $('setupFill').style.width = (total ? Math.max(0, Math.min(100,100*current/total)) : 0)+'%';
         setText('setupCount', total ? current+' of '+total+' — '+(state.mapped_count || state.service_count || state.found || 0)+' found' : '');
+        var choices = $('setupChoices');
+        while (choices.firstChild) { choices.removeChild(choices.firstChild); }
+        for (var c = 0; c < (state.choices || []).length; c++) {
+            var option = document.createElement('div');
+            option.textContent = state.choices[c];
+            option.className = c === state.selected ? 'selected' : '';
+            choices.appendChild(option);
+        }
+        if (state.choices) { setText('setupCount', state.position + ' of ' + state.count); }
         var stages = ['configuring','sweep','capacity','discovery','mapping','icons','complete'];
         var labels = ['Configuring TV Headend','Multiplex scan','Checking reception','Finding channel names','Channel mapping','Finishing configuration'];
         var active = stages.indexOf(state.stage), steps = $('setupSteps');
@@ -421,9 +460,20 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
             return;
         }
         view = next;
+        var tabs = $('scheduleTabs');
+        tabs.style.display = view.page === 'scheduled' && !view.setup ? 'block' : 'none';
+        while (tabs.firstChild) { tabs.removeChild(tabs.firstChild); }
+        for (var tab = 0; tab < (view.schedule_tabs || []).length; tab++) {
+            var tabElement = document.createElement('span');
+            tabElement.textContent = view.schedule_tabs[tab];
+            tabElement.className = tab === view.schedule_tab ? 'active' : '';
+            tabs.appendChild(tabElement);
+        }
         var playClass = view.playback ? (view.overlay ? 'playback overlay' : 'playback') : '';
         if (view.booting && !bootSkipped && !view.setup && !view.standby) { playClass = 'booting'; }
-        document.body.className = view.standby ? 'standby' : (view.setup ? 'setup' : playClass);
+        document.body.className = view.standby ? 'standby' : (view.setup ? 'setup' : playClass +
+            (view.page === 'recording-choice' ? ' recording-selector' : '') +
+            (view.page === 'scheduled' ? ' scheduled-page' : ''));
         setText('bootNote', view.booting || '');
         document.documentElement.className = view.standby ? 'standby' : playClass;
         if (view.standby) { if (window.Guide) { window.Guide.hide(); } return; }
@@ -440,7 +490,11 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
         }
         renderHints(view);
         setText('title', TITLES[view.title] || view.title);
-        setText('subtitle', view.update_busy ? 'Please wait...' : (SUBTITLES[view.page] !== undefined ? SUBTITLES[view.page] : ''));
+        setText('subtitle', view.page === 'scheduled' ? '' : (view.update_busy ? 'Please wait...' : (SUBTITLES[view.page] !== undefined ? SUBTITLES[view.page] : '')));
+        setText('choiceNote', view.page === 'recording-choice' ? view.status : '');
+        if (view.page === 'recording-choice') {
+            setText('subtitle', 'Select an option (' + view.choice_position + ' of ' + view.choice_count + ')');
+        }
         setText('clock', view.clock);
 
         var list = $('list');
@@ -510,7 +564,8 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
     // Key hints under the list: the red button deletes on the recordings page.
     var hintsShown = '';
     function renderHints(v) {
-        var kind = v.page === 'recordings' ? 'rec' : (v.page === 'net-edit' ? 'edit' : (v.overlay ? 'overlay' : ''));
+        var kind = v.page === 'scheduled' ? 'schedule' : (v.page === 'recordings' ? 'rec' :
+            (v.page === 'net-edit' ? 'edit' : (v.overlay ? 'overlay' : '')));
         if (kind === hintsShown) { return; }
         hintsShown = kind;
         var box = $('hints');
@@ -518,6 +573,7 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
         var parts = kind === 'edit' ? [['0-9', 'Type'], ['\u25B6', 'Next part'], ['\u25C0', 'Delete'], ['OK', 'Done'], ['BACK', 'Cancel']] :
             [['OK', 'Select'], ['BACK', 'Return'], ['\u25C0 \u25B6', 'Page']];
         if (kind === 'rec') { parts.push(['', 'Delete', 'red']); }
+        if (kind === 'schedule') { parts = [['\u25C0 \u25B6', 'Tabs'], ['OK', 'Edit'], ['BACK', 'Return'], ['', 'Delete', 'red']]; }
         if (kind === 'overlay') { parts.push(['MENU', 'Hide menu']); }
         for (var i = 0; i < parts.length; i++) {
             var b = document.createElement('b');
@@ -636,8 +692,11 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
     }
 
     // Paused scrub target (player-status SCRUB=, ms, -1 none) and the volume indicator.
-    var lastVtick = 0, volUntil = 0, volTimer = null;
+    var lastVtick = 0, volUntil = 0, volTimer = null, lastVolumeSource = '';
     function renderExtras(p, st, pos, dur) {
+        var volume = p.volume || st;
+        var volumeSource = p.source + '/' + p.mode;
+        if (volumeSource !== lastVolumeSource) { lastVtick = 0; volUntil = 0; lastVolumeSource = volumeSource; }
         var osd = $('osd');
         if (!wasPlayback) { lastVtick = 0; volUntil = 0; }
         var span = p.live ? (typeof p.buffer === 'number' ? p.buffer : 0) : (p.indexed ? dur : 0);
@@ -649,18 +708,18 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
             setText('osdState', 'OK to play from here');
             osd.className = 'show scrub';
         }
-        if (st && typeof st.vtick === 'number' && st.vtick > 0 && st.vtick !== lastVtick && st.vol >= 0) {
-            lastVtick = st.vtick;
+        if (volume && typeof volume.vtick === 'number' && volume.vtick > 0 && volume.vtick !== lastVtick && volume.vol >= 0) {
+            lastVtick = volume.vtick;
             volUntil = Date.now() + 3000;
             var bars = $('volBars');
             if (!bars.firstChild) { for (var i = 0; i < 20; i++) { bars.appendChild(document.createElement('div')); } }
-            for (var j = 0; j < 20; j++) { bars.childNodes[j].className = j < st.vol ? 'on' : ''; }
-            setText('volLabel', st.mute ? 'Muted' : 'Volume');
-            setText('volValue', st.mute ? '' : String(st.vol));
+            for (var j = 0; j < 20; j++) { bars.childNodes[j].className = j < volume.vol ? 'on' : ''; }
+            setText('volLabel', volume.mute ? 'Muted' : 'Volume');
+            setText('volValue', volume.mute ? '' : String(volume.vol));
             if (volTimer) { window.clearTimeout(volTimer); }
             volTimer = window.setTimeout(function () { $('vol').className = ''; }, 3000);
         }
-        $('vol').className = Date.now() < volUntil ? (st && st.mute ? 'show muted' : 'show') : '';
+        $('vol').className = volume && volume.vol >= 0 && Date.now() < volUntil ? (volume.mute ? 'show muted' : 'show') : '';
     }
 
     // After a remote key during playback, retrieve the status again soon so the scrub target
@@ -678,7 +737,11 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
                 data.page === 'updates' || data.page.indexOf('timeshift-') === 0 ||
                 !data.booting !== !view.booting) { render(data); }
             else if (data.playback && !data.overlay) { view = data; renderOsd(data); }
-            else if (data.playback) { view = data; setText('clock', data.clock); }
+            else if (data.playback) {
+                view = data; setText('clock', data.clock);
+                var p = data.playing || {};
+                renderExtras(p, p.player, p.player ? p.player.pos / 1000 : 0, p.duration || 0);
+            }
             else { setText('clock', data.clock); }
             wasPlayback = !!(data && data.playback);
         });
@@ -720,7 +783,8 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
             return;
         }
         var overlay = !!(view && view.playback && view.overlay);
-        if (RED_KEYS[code] && view && (!view.playback || overlay) && view.page === 'recordings') {
+        if (RED_KEYS[code] && view && (!view.playback || overlay) &&
+                (view.page === 'recordings' || view.page === 'scheduled')) {
             event.preventDefault();
             if (!event.repeat && !busy) {
                 busy = true;

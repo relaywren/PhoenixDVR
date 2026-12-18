@@ -19,7 +19,7 @@
  *    caller then sends Play); player_status_cancel() drops it.
  * 5. Resume: PLAYER_START_MS seeks once, straight after NEXUS_Playback_Start.
  * 6. Volume: player_status_volume(+1 up, -1 down, 0 mute toggle) scales the player's
- *    audio decoder volume matrices, 21 levels 2 dB apart (level 20 = 0 dB); see below.
+ *    audio decoder volume matrices using the shared 21-level curve (20 = 0 dB).
  * Calls are forwarded unchanged in r0-r3 (ARM EABI). No integer division (no libgcc).
  */
 typedef unsigned int u32;
@@ -33,14 +33,17 @@ extern char *getenv(const char *);
 extern int gettimeofday(void *, void *);
 extern void *stderr;
 #define NEXT ((void *)-1) /* RTLD_NEXT */
+#include "audio-routing.h"
+static int volume_passthrough(void) {
+    const char *mode = getenv("PLAYER_HDMI_AUDIO");
+    return mode && mode[0] == 'd' && mode[1] == 'o' && mode[2] == 'l' && mode[3] == 'b' && mode[4] == 'y' && !mode[5];
+}
 
 static const int ladder[] = { 2, 5, 10, 20, 50, 80 };
 #define STEPS ((int)(sizeof ladder / sizeof ladder[0]))
 
-/* Linear volume (0x800000 = unity) for levels 0..20, 2 dB per level. */
-static const int volumes[21] = { 0, 0x19c86, 0x20756, 0x28dcf, 0x33718, 0x40c37, 0x51884,
-    0x66a4a, 0x81385, 0xa2adb, 0xccccd, 0x101d3f, 0x144961, 0x198a13, 0x2026f3, 0x287a27,
-    0x32f52d, 0x4026e7, 0x50c336, 0x65ac8c, 0x800000 };
+#include "audio-volume.h"
+static const int volumes[21] = PHOENIX_VOLUME_TABLE;
 
 static u32 playback, started, tick, words[1024], skip_words[1024], key_words[1024];
 static int level;   /* 0 normal; +n = FF step n; -n = RW step n */
@@ -86,7 +89,7 @@ static void publish(u32 *buf, const char *tmp)
     if (!f) return;
     fprintf(f, "POS=%u STATE=%u RATE=%d BYTES=%u TICK=%u SCRUB=%d VOL=%d MUTE=%d VTICK=%d\n",
             buf[0], buf[1], (int)buf[2], buf[12], ++tick, scrub_active ? scrub_target : -1,
-            vol_level, vol_muted, vol_tick);
+            volume_passthrough() ? -1 : vol_level, vol_muted, vol_tick);
     fclose(f);
     rename(tmp, "/tmp/player-status");
 }
@@ -301,28 +304,13 @@ static const unsigned adec_part[2] = { 0, 0x1c8 };
 static u32 adec, adec_buf[ADEC_WORDS + 8];
 static int adec_orig[2][64], adec_have_orig;
 
-/* The first build's NxClient_SetAudioSettings left a lower server volume (inaudible on
- * the DVR, but undo it). Once per player run, linear left/right below unity go back to unity. */
+/* Select the saved HDMI route, preserving gains and the other output settings. */
 static void nxclient_reset(void)
 {
-    typedef int (*audio_fn)(u32 *);
-    audio_fn get = (audio_fn)dlsym((void *)0, "NxClient_GetAudioSettings");
-    audio_fn set = (audio_fn)dlsym((void *)0, "NxClient_SetAudioSettings");
-    static u32 audio[256];
-    u32 i;
-    if (!get || !set) return;
-    for (i = 0; i < 256; i++) audio[i] = 0;
-    /* the DVR after the first build read back W=00000002 00000000 002026f3 002026f3 00000000
-     * 00800000: words 2/3 held our level-14 volume (word 0 is not a 0/1 bool). Only undo
-     * that volume; leave the other words as the server reports them. */
-    /* Word 1 is volumeType: 0 = decibel, where unity is 0 (1/100 dB), not 0x800000.
-     * Writing 0x800000 there (the earlier reset) left the server's decoded/PCM output
-     * silent until reboot for MPEG and AAC (the DVR, 14 Nov 2026). In decibel mode only put
-     * a non-zero level back to 0 dB; never write linear values. */
-    if (get(audio) || audio[1] != 0 || (audio[2] == 0 && audio[3] == 0))
-        return;
-    audio[2] = audio[3] = 0;
-    fprintf(stderr, "PLAYER_VOLUME NXCLIENT_RESET RC=%d\n", set(audio));
+    int (*get)(void *) = (int (*)(void *))dlsym((void *)0, "NxClient_GetAudioSettings");
+    int (*set)(const void *) = (int (*)(const void *))dlsym((void *)0, "NxClient_SetAudioSettings");
+    int mode = volume_passthrough() ? NxClient_AudioOutputMode_eAuto : NxClient_AudioOutputMode_ePcm;
+    fprintf(stderr, "PLAYER_AUDIO_MODE MODE=%d RC=%d\n", mode, phoenix_audio_route(get, set, mode));
 }
 
 static void volume_load(void)
@@ -360,8 +348,8 @@ static void volume_apply_to(u32 *buf)
         int *matrix = (int *)((char *)buf + adec_part[part] + 0xb0);
         unsigned char *muted = (unsigned char *)buf + adec_part[part] + 0x1b0;
         for (i = 0; i < 64; i++)
-            matrix[i] = (int)(((long long)adec_orig[part][i] * volumes[vol_level]) >> 23);
-        *muted = (unsigned char)vol_muted;
+            matrix[i] = (int)(((long long)adec_orig[part][i] * (volume_passthrough() ? 0x800000 : volumes[vol_level])) >> 23);
+        *muted = (unsigned char)(!volume_passthrough() && vol_muted);
     }
 }
 
@@ -493,6 +481,7 @@ u32 NEXUS_SimpleAudioDecoder_SetCodecSettings(u32 a, u32 b, u32 c, u32 d)
 /* dir: +1 up, -1 down, 0 mute toggle. */
 int player_status_volume(int dir)
 {
+    if (volume_passthrough()) return 0;
     int rc;
     volume_load();
     if (dir == 0) vol_muted = !vol_muted;

@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 INPUTS=('source/tuner-manager/manager.c','source/tuner-manager/live.h','source/tuner-manager/psi.h',
         'source/player/mkindex.c','source/player/phoenix-player.c','source/player/nexus-abi.h','source/player/player-controls.c','source/player/player-status.c',
-        'source/player/player-livefile.c','build/arm-relocations.ld',
+        'source/player/player-livefile.c','source/player/audio-routing.h','source/player/audio-routing-abi.h','source/player/audio-preference.h','source/player/audio-volume.h','build/arm-relocations.ld',
         'source/player/build-mkindex.sh','source/tuner-manager/build.sh','build/build-arm.sh',
         'source/wifi/wifi-dma.c','source/wifi/build.sh')
 

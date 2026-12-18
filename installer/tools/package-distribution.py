@@ -51,7 +51,8 @@ def publish(exe,payload,source,upstream,destination,name,update=None,legacy=Fals
        'Choose Set up a new DVR for automatic direct-Ethernet setup.\n'
        'Use Legacy Installer on the preparation page selects the remote-control method.\n'
        'No separate legacy download is required.\n')
- (folder/'README.txt').write_text('Phoenix - build 44\n\n'+role+'\nExtract the whole ZIP and run PhoenixSetup.exe as administrator.\n'
+ release=json.loads((payload/'payload.json').read_text()).get('Release','Phoenix')
+ (folder/'README.txt').write_text('Phoenix - '+release+'\n\n'+role+'\nExtract the whole ZIP and run PhoenixSetup.exe as administrator.\n'
   'Keep scripts/ and usb-payload/ beside the executable. Prepare the USB with\n'
   'this current companion package; preparation erases the selected USB.\n'
   'The storage drive is not formatted by Setup and must already use compatible XFS.\n'

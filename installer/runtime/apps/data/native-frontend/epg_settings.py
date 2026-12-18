@@ -1,5 +1,5 @@
 """Remote-only EPG settings: provider feed picker, modes and channel assignments."""
-from xmltv import Store, INDEX, MODES, MODE_NAMES
+from xmltv import Store, INDEX, MODES, MODE_NAMES, EXTRA_FEEDS, feed_label
 
 
 class EPGSettings:
@@ -11,7 +11,7 @@ class EPGSettings:
         config = self.store.config()
         menu.title = 'EPG SETTINGS'
         if menu.page == 'epg-settings':
-            region = config['url'].removeprefix(INDEX).removesuffix('/epg.xml') or 'Not selected'
+            region = feed_label(config['url'])
             menu.items = [('Feed: ' + region, 'feed'),
                           ('Mode: ' + MODE_NAMES[config['mode']], 'mode'),
                           ('Refresh every ' + str(config['hours']) + ' hours', 'interval'),
@@ -19,7 +19,9 @@ class EPGSettings:
             menu.message = self.store.status().get('message', '')
         elif menu.page == 'epg-feeds':
             menu.title = 'SELECT EPG FEED'
-            menu.items = [(('All regions' if name == 'all' else name), name) for name in self.store.regions()]
+            menu.items = [(value[0], key) for key, value in EXTRA_FEEDS.items()]
+            menu.items += [(('All regions' if name == 'all' else name) + ' (i.mjh.nz)', name)
+                           for name in self.store.regions()]
             menu.message = 'Select your region. Feed selection keeps the current EPG mode.'
         elif menu.page == 'epg-mode':
             menu.title = 'EPG SOURCE'
@@ -33,12 +35,12 @@ class EPGSettings:
                 config['mapping'][c['uuid']] or 'No XMLTV'), c)
                 for c in sorted(channels, key=lambda c: str(c.get('name', '')).casefold())
                 if c.get('enabled', True)]
-            menu.message = 'Match channel names automatically, or select a feed channel.'
+            menu.message = 'Match channel numbers and names automatically, or select a feed channel.'
         elif menu.page == 'epg-source':
             from xmltv import read
             catalogue = read(self.store.base/'xmltv-catalogue.json', {})
             menu.title = self.channel.get('name', 'CHANNEL')
-            menu.items = [('Automatic name match', None), ('No XMLTV for this channel', '')]
+            menu.items = [('Automatic channel number/name match', None), ('No XMLTV for this channel', '')]
             menu.items += [((' / '.join(names) or key) + ' (' + key + ')', key)
                            for key, names in sorted(catalogue.items(), key=lambda kv: (' '.join(kv[1]) or kv[0]).casefold())]
             menu.message = 'Refresh the selected feed first to load its channels.' if not catalogue else 'Select the matching XMLTV channel.'
@@ -61,7 +63,8 @@ class EPGSettings:
                 self.store.refresh()
                 menu.message = 'EPG refresh requested.'
         elif menu.page == 'epg-feeds':
-            config.update(url=INDEX + item + '/epg.xml', mapping={})
+            address = EXTRA_FEEDS[item][1] if item in EXTRA_FEEDS else INDEX + item + '/epg.xml'
+            config.update(url=address, mapping={})
             self.store.save(config)
             # Do not offer a previous region's source IDs while the new feed downloads.
             (self.store.base/'xmltv-catalogue.json').unlink(missing_ok=True)
