@@ -1,5 +1,18 @@
 # Phoenix Windows Device Setup
 
+Build56 is the clean installer package, including the tested drive-selection,
+read-only unmount and XFS formatting fixes. The owner confirmed physical drive
+formatting succeeds. The classic installer layout, confirmed Phoenix-folder-only
+reinstall flow and build55 DVR runtime/signed update are retained.
+
+Use this kit's updated setup USB and restart the setup environment to load it;
+an already paused RAM process continues using its old code. Source builds import
+the matching payload using the same reviewed hash as the compiled installer.
+
+The verified Alpine base is unchanged: teletext captions are supported; DVB
+bitmap captions need a separately updated base decoder. Existing DVRs can use
+the signed update without a fresh installation.
+
 ## Current installation
 
 One download contains new-device setup, signed updates, repair/recovery, Utilities
@@ -21,7 +34,8 @@ remote-control method; no separate download is needed.
    Original boot settings are backed up, both copies are verified, and the entire
    USB payload is checked before one reboot into the setup environment.
 5. Choose storage and account details when prompted. Progress uses file counts.
-   Storage must already have a compatible XFS partition; Setup does not format it.
+   Storage needs a compatible XFS partition. Builds with the optional reviewed
+   formatting tools can prepare an eligible replacement disk after confirmation.
    Leave the boot USB in the DVR. Power off, connect TV and aerial, then power on
    to scan channels. Removing the USB restores the original-software boot route.
 
@@ -34,6 +48,29 @@ DVR** and **Fix a problem** remain on the home page. Advanced view retains the
 technical controls and logs. The hidden manual-address test screen remains
 available with `--manual-network`; `--legacy` opens the full interface with the
 remote-control method selected.
+
+## PC with Wi-Fi only (experimental)
+
+On **Get ready**, tick **My PC does not have ethernet** below **A network cable**.
+You also need the TV and DVR remote. The Connect page then asks you to disconnect
+the DVR's Ethernet cable, power it on, and enter the displayed wired/manual IPv4
+settings in **Configure Network**. Disable any saved DVR Wi-Fi connection first.
+If Configure Network is unavailable, temporarily unplug the router's internet/WAN
+cable, leaving the router powered on and the PC connected to its Wi-Fi.
+
+Save the settings and connect the DVR by Ethernet to that same router. Select the
+PC's connected Wi-Fi adapter and press **I'm Ready**. Restart the DVR normally if
+it does not connect. Leave its USB out until requested. Use the main LAN with
+Wi-Fi client isolation disabled. Keep the PC on the same Wi-Fi throughout setup
+and recovery; turn off PC internet connection sharing/network bridging.
+
+Setup adds temporary private IPv4 addresses to the selected Wi-Fi adapter and
+uses the PC as the DVR's gateway and DNS. It does not run DHCP on the household
+network. The router's local bridge must carry both the private setup subnet and
+the temporary installer's link-local subnet between Wi-Fi and wired ports.
+Complete setup and recovery through a physical router still require acceptance
+testing. If setup is abandoned, restore the DVR's original network settings.
+Reconnect the router's WAN cable if it was unplugged.
 
 ## Preserved tools and remote-control method
 
@@ -91,8 +128,9 @@ The following sequence applies after selecting **Use Legacy Installer**.
    keep the DVR powered on.
 5. **Install**: storage must already have an XFS first partition compatible with
    Linux 4.1 (legacy XFS v4), on an internal SATA or external USB drive of at least
-   64 GiB with 512-byte logical sectors. Setup does not partition or format this
-   drive. Install Phoenix asks for a DVR name and
+   250 GB with 512-byte logical sectors. Builds with formatting tools offer an
+   explicit erase option for eligible drives. Read-only mounted partitions require
+   separate approval to unmount first; a busy unmount stops formatting. Install Phoenix asks for a DVR name and
    one password (used for both root and Tvheadend unless "Use a different
    password for Tvheadend" is ticked; Advanced view always asks for both). The time zone comes from Windows. The DVR restarts during this
    step. If the prepared stick isn't found in the DVR's rear USB port, Setup
@@ -170,7 +208,7 @@ ARMv7 architecture, memory layout and Nexus module compatibility. The selected
 stock root is resolved through verified GPT data and mounted read-only.
 
 The HDD must use the supported non-removable SATA/XFS layout with sufficient
-free space. Setup never formats the HDD. Preferences and recordings remain on
+free space. Normal upgrades preserve the HDD. Preferences and recordings remain on
 the HDD independently of core software upgrades.
 
 The USB stick is required for Phoenix boot. Removing it provides stock fallback
@@ -182,3 +220,7 @@ Ethernet installation flow and the latest terminal handoffs require further
 hardware validation. Offline tests do not establish device compatibility.
 
 See [docs/DESIGN.md](docs/DESIGN.md) for boot and storage constraints.
+
+The clean build56 distribution names the DVR update archive
+`phoenix-update-2026-12-27-build56.tar.gz`. This is a filename change; the
+verified signed contents and installed DVR version remain build55.

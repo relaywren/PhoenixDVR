@@ -49,12 +49,26 @@ class LanTests(unittest.TestCase):
             {'uuid': 'anonymous', 'username': '*', 'comment': lan.COMMENT, 'prefix': 'old'}]
         allowed = lan.prefix('inet 192.168.2.5/24')
         lan.live(api, allowed)
-        api.call.assert_called_once_with('idnode/save', node={'uuid': 'managed', 'prefix': allowed})
+        api.call.assert_called_once_with('idnode/save', node={'uuid': 'managed', 'prefix': allowed, 'comment':lan.COMMENT})
         api.reset_mock()
         api.grid.return_value = [dict(api.grid.return_value[0], prefix=allowed)]
         lan.live(api, allowed)
         api.call.assert_not_called()
 
+    def test_legacy_installer_acl_is_migrated_only_for_configured_identity(self):
+        api=Mock()
+        api.grid.return_value=[{'uuid':'old','username':'admin','comment':'phoenix installer','prefix':'127.0.0.1/32'},
+                               {'uuid':'other','username':'guest','comment':'phoenix installer','prefix':'old'}]
+        lan.live(api,'127.0.0.1/32,192.168.1.0/24','admin')
+        api.call.assert_called_once_with('idnode/save',node={'uuid':'old','prefix':'127.0.0.1/32,192.168.1.0/24','comment':lan.COMMENT})
+
+    def test_missing_managed_acl_is_created_with_lan_only_and_password_identity(self):
+        api=Mock();api.grid.return_value=[]
+        lan.live(api,'127.0.0.1/32,192.168.2.0/24','admin')
+        entry=api.call.call_args.kwargs['conf']
+        self.assertEqual(entry['username'],'admin')
+        self.assertTrue(entry['webui'] and entry['admin'])
+        self.assertNotIn('0.0.0.0/0',entry['prefix'])
     def test_seed_marks_automatic_and_explicit_acl_separately(self):
         for automatic, comment in ((True, lan.COMMENT), (False, 'phoenix installer')):
             api = Mock()

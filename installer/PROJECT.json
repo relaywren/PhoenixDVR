@@ -1,6 +1,6 @@
 {
   "project": "Phoenix Windows Device Setup",
-  "version": "2026.12.19-build50",
+  "version": "2026.12.27-build55",
   "implementation": "C# WinForms / .NET Framework; Python and shell target bootstrap",
   "usb_protocol_version": 7,
   "firmware_slots": [
@@ -19,5 +19,6 @@
     "local_reports_included": false,
     "paths": "relative to the source archive root"
   },
-  "new_hardware_validation": "pending"
+  "new_hardware_validation": "pending",
+  "installer_revision": "2026.12.27-build56"
 }

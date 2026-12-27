@@ -13,6 +13,18 @@ importer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(importer)
 
 class LearningImportTests(unittest.TestCase):
+    def test_importer_uses_the_same_reviewed_pin_as_the_client(self):
+        self.assertEqual(importer.PAYLOAD_SHA, importer.reviewed_payload_sha(ROOT/'src/LearningRelease.cs'))
+
+    def test_missing_malformed_and_duplicate_pins_are_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pin = Path(folder)/'LearningRelease.cs'
+            valid = 'public const string PayloadSha="'+'a'*64+'";'
+            for contents in ('', 'public const string PayloadSha="invalid";', valid+'\n'+valid, valid+'\npublic const string PayloadSha="invalid";'):
+                pin.write_text(contents, encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'exactly one reviewed'):
+                    importer.reviewed_payload_sha(pin)
+
     def fixture(self, root, corrupt=False):
         data = b'pinned payload contents'
         manifest = json.dumps({'Files': [{'Path': 'phoenix/stage1.sh', 'Bytes': len(data),

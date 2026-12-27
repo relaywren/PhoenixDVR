@@ -1,5 +1,54 @@
 # Building Phoenix DVR
 
+Frontend tests redirect default viewing settings to a new temporary directory
+for each test before constructing a menu/controller. Explicit settings fixtures
+keep their own paths. Tests must never read or update installed viewing settings;
+retained resume state can otherwise change browser crash/relaunch behavior.
+
+The channel/remote/overlay/subtitle batch adds frontend tests `test_next_batch`
+and `test_subtitles`, partial-scan tests in tuner `test_scan`, and LAN ACL tests
+in project `test_lan`. Run `python3 -B tests/run-python.py` on Linux. Rebuild all
+native components after changing raw tuner key logging. Bitmap captions require
+the newly declared FFmpeg dependency in the root image; reusing an older root
+image does not provide it. Device acceptance must include real subtitles,
+weak-signal partial scans, remote learning and retained-buffer playback.
+
+For rolling-buffer metadata and playback bounds, run from `source/frontend`:
+
+```sh
+python3 -B -W error::ResourceWarning -m unittest test_timeshift_options test_html_frontend test_resume_volume test_network_cache test_network_player
+node test_menu_volume.js
+```
+
+The native tests in `source/player/build-mkindex.sh` cover metadata identity,
+malformed metadata, sparse-header recovery, moving seek bounds and capture
+overtaking paused/reverse playback. Rebuild the player with the matching vendor
+libraries and run `tools/verify-arm.py`. Its `--probe-only -timeshift TS NAV`
+mode detects the stream and exits before allocating decoder/display resources;
+it does not verify picture, sound or physical remote controls. Hardware acceptance
+must cover a buffer after rollover, video/PCR selection, rewind, paused scrubbing,
+the oldest retained edge and the live edge. Run a fresh capture after deployment
+to exercise writer-generated metadata as well as legacy-buffer recovery.
+
+For the standalone network-input prototype, run from `source/frontend`:
+
+```sh
+python3 -B -W error::ResourceWarning -m unittest test_network_player test_network_cache -v
+```
+
+These tests exercise real loopback HTSP/HTTP sockets, authentication, fragmented
+messages, recording reads and byte seeks, live tickets, TS framing, URL handling,
+relay byte identity, bounded TS/NAV caching, indexed launch, live buffering and
+launcher cleanup. They require no external server or
+native compilation. The existing ARM player is reused without binary changes.
+See `docs/NETWORK-PLAYER-PROTOTYPE.md` before device playback; host tests do not
+establish decoder or physical remote acceptance. On the configured test device,
+local HTTP live/recording probes, HTSP authentication/read/byte-seek, finished
+recording download/native indexing and ten-second live TS/NAV buffering passed
+without taking over the display. On-screen seek/audio/video acceptance remains.
+Release assembly must explicitly include all three Python runtime modules; no runtime
+mirror or existing release has been modified for this prototype.
+
 For setup/schedule changes, run frontend test_initial_setup.py, test_setup_series.py,
 test_recording_options.py and tests/test_recording_default.py. Run all menu JavaScript
 tests plus test_guide_focus.js with Node. On hardware, verify both schedule tabs,

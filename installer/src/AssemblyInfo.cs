@@ -16,8 +16,8 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyFileVersion("2026.12.17.4413")]
 [assembly: AssemblyInformationalVersion("2026.12.17-build44-legacy")]
 #else
-[assembly: AssemblyVersion("2026.12.19.50")]
-[assembly: AssemblyFileVersion("2026.12.19.50")]
-[assembly: AssemblyInformationalVersion("2026.12.19-build50")]
+[assembly: AssemblyVersion("2026.12.27.5601")]
+[assembly: AssemblyFileVersion("2026.12.27.5601")]
+[assembly: AssemblyInformationalVersion("2026.12.27-build56")]
 #endif
 [assembly: ComVisible(false)]

@@ -72,20 +72,35 @@ def crc32_mpeg(data):
     return value
 
 
-def validate(path=MUXES, seconds=3):
+def validate(path=MUXES, seconds=3, partial=False):
     path = Path(path)
     snapshot = path.read_bytes()
     results = []
     rows = load_muxes(path)
+    accepted = []
     for index, (frequency, bandwidth) in enumerate(rows):
         print('SETUP_PROGRESS '+json.dumps({'stage':'capacity', 'current':index, 'total':len(rows),
               'message':'Checking multiplex %.3f MHz (%d of %d)' % (frequency/1000000,index+1,len(rows))}), flush=True)
-        result = check_one(frequency, bandwidth, seconds)
+        try:
+            result = check_one(frequency, bandwidth, seconds)
+        except Exception as exc:
+            if not partial: raise
+            print('MUX_CAPACITY_SKIPPED',frequency,type(exc).__name__,flush=True)
+            continue
+        accepted.append((frequency, bandwidth))
         results.append(result)
         print('MUX_CAPACITY_OK', json.dumps(result), flush=True)
         print('SETUP_PROGRESS '+json.dumps({'stage':'capacity','current':index+1,'total':len(rows)}), flush=True)
     if path.read_bytes() != snapshot:
         raise ValueError('Multiplex list changed during capacity validation')
+    if partial:
+        if not accepted: raise ValueError('No receivable multiplexes were retained')
+        lines=[]
+        for line in snapshot.decode().splitlines():
+            values=line.split()
+            if not values or line.lstrip().startswith('#') or tuple(map(int,values[:2])) in accepted:lines.append(line)
+        snapshot=('\n'.join(lines)+'\n').encode()
+        temporary=path.with_suffix('.new');temporary.write_bytes(snapshot);temporary.replace(path)
     ready = path.with_suffix(path.suffix + '.ready')
     tmp = ready.with_suffix('.new')
     tmp.write_text('%08x\n' % crc32_mpeg(snapshot))
@@ -102,7 +117,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--muxes', type=Path, default=MUXES)
     parser.add_argument('--seconds', type=float, default=3)
+    parser.add_argument('--keep-found', action='store_true')
     args = parser.parse_args()
     if not 0 < args.seconds <= 30:
         parser.error('--seconds must be in (0, 30]')
-    validate(args.muxes, args.seconds)
+    validate(args.muxes, args.seconds, partial=args.keep_found)

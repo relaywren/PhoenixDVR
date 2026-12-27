@@ -47,6 +47,7 @@ def request_retry(code,message,**fields):
     if value.get('retry_id')!=request or not isinstance(value.get('retry'),bool):raise ValueError('Invalid retry decision')
     if not value['retry']:raise InterruptedError('Setup stopped by the user at a repair checkpoint')
     event('progress',message='Retrying '+code)
+    return value
 
 
 def error_detail(error):
@@ -68,9 +69,11 @@ def ready_target(package,usb_manifest):
                 # The drive may have been unplugged/prepared elsewhere. Release
                 # only our recorded read-only mount; do not probe a replacement
                 # through the old device name or require its old UUID to return.
-                if len(mounted)!=1 or TARGET is None or mounted[0][0]!=TARGET['device'] or mounted[0][2]!='xfs' or 'ro' not in mounted[0][3].split(','):
+                if len(mounted)!=1 or mounted[0][2]!='xfs' or 'ro' not in mounted[0][3].split(',') or (TARGET is not None and mounted[0][0]!=TARGET['device']):
                     raise ValueError('Return the selected storage mount to read-only before restarting review')
-                run('umount',str(DISK))
+                if TARGET is not None:run('umount',str(DISK))
+                # An inherited read-only mount is offered by the storage picker
+                # and released only after its separate unmount approval.
             TARGET=None
             usbdev=ensure_usb(usb_manifest)
             model=select_storage(usbdev,package);DISK.mkdir(parents=True,exist_ok=True)
@@ -82,7 +85,7 @@ def ready_target(package,usb_manifest):
         except (ValueError,OSError,subprocess.SubprocessError) as error:
             request_retry('ready-to-install',error_detail(error)+'\n\nSetup is paused in setup environment; the PC connection is still active. '
                           'Correct or reconnect the drive, then click Install Phoenix on the Ready to install page. '
-                          'Storage will be scanned and checked again. Blank drives must be prepared separately.',restartable=True,phase='storage-review')
+                          'Storage will be scanned and checked again. Eligible blank drives can be prepared when this installer offers formatting tools.',restartable=True,phase='storage-review')
 
 
 def retry_step(code,message,operation):
@@ -135,14 +138,32 @@ def ensure_usb(expected_manifest):
     return device
 
 
-def require_readonly_disk():
+def disk_mount_record():
     mounts=[line.split() for line in Path('/proc/mounts').read_text().splitlines()]
-    record=next((fields for fields in mounts if len(fields)>=4 and fields[1]==str(DISK)),None)
+    records=[fields for fields in mounts if len(fields)>=4 and fields[1]==str(DISK)]
+    if len(records)>1:raise ValueError('Multiple filesystems at the selected HDD mount')
+    return records[0] if records else None
+
+
+def require_disk_mount(readonly):
+    record=disk_mount_record()
     if record is None:raise RecoverableError('Mount the verified HDD read-only before retrying')
     expected=TARGET['device'] if TARGET is not None else '/dev/sda1'
     if record[0]!=expected or record[2]!='xfs':raise ValueError('Unexpected filesystem at the HDD mount')
     if TARGET is not None: verify_storage()
-    if 'ro' not in record[3].split(','):raise RecoverableError('Return the HDD mount to read-only before retrying')
+    if readonly is not None and ('ro' if readonly else 'rw') not in record[3].split(','):
+        raise RecoverableError('Return the HDD mount to '+('read-only' if readonly else 'read-write')+' before retrying')
+
+
+def require_readonly_disk():
+    require_disk_mount(True)
+
+
+def storage_mount_command(*cmd):
+    try:return run(*cmd,capture_output=True,text=True)
+    except subprocess.CalledProcessError as error:
+        detail=(error.stderr or error.stdout or str(error)).strip()
+        raise RecoverableError('Storage mount operation failed: '+detail[:800]) from error
 
 
 def check_space():
@@ -302,8 +323,70 @@ def review_initial_target(restartable=False):
             if restartable:raise
             request_retry('hdd-readonly','Return the verified HDD mount to read-only, close files on the HDD and Retry.')
         except ExistingInstallationError as error:
-            if restartable:raise
-            request_retry('existing-installation',str(error)+'\n\nUse a maintenance shell to resolve the listed installation folders, return the HDD mount to read-only, then Retry. Existing folders are never removed or overwritten automatically.',access=maintenance_access())
+            names = [name for name in ('alpine-system','phoenix-pvr','alpine-pvr','phoenix-user-system')
+                     if (DISK/name).exists() or (DISK/name).is_symlink()]
+            decision = request_retry('existing-installation',str(error)+
+                '\n\nYou may remove only the listed Phoenix folders and reinstall. This deletes the settings and recordings inside those folders. Other HDD folders are kept.',
+                access=maintenance_access(), can_remove_existing=True, folders=names)
+            if decision.get('remove_existing') is True:
+                if decision.get('erase_confirmation') != 'REMOVE PHOENIX FOLDERS':
+                    raise ValueError('Missing explicit reinstall confirmation')
+                remove_existing_folders(DISK, names)
+
+
+def check_cleanup_mounts(targets):
+    for row in Path('/proc/self/mountinfo').read_text().splitlines():
+        mount = row.split()[4].replace('\\040', ' ')
+        if any(mount == str(p) or mount.startswith(str(p)+'/') for p in targets):
+            raise ValueError('A Phoenix folder is mounted; close it before reinstalling')
+
+
+def remove_existing_folders(disk, names):
+    """Only an explicit PC confirmation reaches this guarded RAM-only cleanup."""
+    require_readonly_disk(); verify_storage()
+    disk = Path(disk)
+    approved = {'alpine-system','phoenix-pvr','alpine-pvr','phoenix-user-system'}
+    if disk != DISK or not names or not set(names) <= approved:
+        raise ValueError('Invalid reinstall removal scope')
+    if TARGET is None:raise ValueError('No verified storage selection for reinstall')
+    root = disk.resolve()
+    targets = [disk/name for name in names]
+    for path in targets:
+        if path.parent.resolve() != root: raise ValueError('Removal escaped selected HDD')
+    check_cleanup_mounts(targets)
+    if not shutil.rmtree.avoids_symlink_attacks: raise ValueError('Safe folder removal is unavailable')
+    # XFS prohibits ro->rw on a norecovery inspection mount. Reopen normally,
+    # only after confirmation, so log recovery can complete before deleting.
+    storage_mount_command('umount',str(disk))
+    failure=None
+    try:
+        verify_storage()
+        storage_mount_command('mount','-t','xfs','-o','rw,noatime',TARGET['device'],str(disk))
+        require_disk_mount(False)
+        check_cleanup_mounts(targets)
+        present={name for name in approved if (disk/name).exists() or (disk/name).is_symlink()}
+        if present-set(names):
+            raise RecoverableError('Drive recovery revealed additional Phoenix folders. Review and confirm the updated folder list before removing files.')
+        for path in targets:
+            if path.is_symlink() or path.is_file(): path.unlink()
+            elif path.is_dir(): shutil.rmtree(path)
+    except Exception as error:
+        failure=error
+        raise
+    finally:
+        try:
+            if disk_mount_record() is not None:
+                require_disk_mount(None)
+                storage_mount_command('umount',str(disk))
+            verify_storage()
+            storage_mount_command('mount','-t','xfs','-o','ro,norecovery',TARGET['device'],str(disk))
+            require_readonly_disk()
+        except Exception as error:
+            if failure is not None:
+                raise RecoverableError(error_detail(failure)+'; read-only restoration also failed: '+error_detail(error)) from error
+            raise
+    require_readonly_disk()
+    event('progress',message='Removed approved Phoenix folders; other HDD data retained')
 
 
 def commit_initial(system,disk,persistence):

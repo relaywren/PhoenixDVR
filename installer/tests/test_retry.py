@@ -71,6 +71,7 @@ class RepairTests(unittest.TestCase):
    def repair(code,message,**fields):
     self.assertTrue((disk/'alpine-system/keep').exists());repairs.append(code)
     (disk/'alpine-system').rename(disk/'operator-backup')
+    return {'retry':True}
    with patch.object(stage2,'DISK',disk),patch.object(stage2,'require_readonly_disk'),patch.object(stage2,'maintenance_access',return_value={'ready':False}),patch.object(stage2,'request_retry',side_effect=repair):
     stage2.review_initial_target()
    self.assertEqual(repairs,['existing-installation']);self.assertEqual((disk/'operator-backup/keep').read_bytes(),b'old system')

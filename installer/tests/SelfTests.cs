@@ -19,14 +19,28 @@ namespace PhoenixSetup {
   public static int Run(){
    StockBootTests.Run(Test,Assert);
    UnifiedSetupTests.Run(Test,Assert);
-   Test("Storage requires a prepared offered drive and refuses erase requests",()=>{var evt=Json.Read<Dictionary<string,object>>("{\"protocol_version\":1,\"request_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"disks\":[{\"device\":\"/dev/sdb\",\"model\":\"External\",\"transport\":\"usb\",\"sectors\":134217728,\"xfs\":true}]}");Assert(StorageProtocol.Reply(evt,"/dev/sdb",false,"").Contains("/dev/sdb"));Reject(()=>StorageProtocol.Reply(evt,"/dev/sda",false,""));Reject(()=>StorageProtocol.Reply(evt,"/dev/sdb",true,"ERASE /dev/sda"));Reject(()=>StorageProtocol.Reply(evt,"/dev/sdb",true,"ERASE /dev/sdb"));});
+   Test("Storage requires a prepared offered drive and refuses erase requests",()=>{var evt=Json.Read<Dictionary<string,object>>("{\"protocol_version\":1,\"request_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"disks\":[{\"device\":\"/dev/sdb\",\"model\":\"External\",\"transport\":\"usb\",\"sectors\":488281250,\"xfs\":true}]}");Assert(StorageProtocol.Reply(evt,"/dev/sdb",false,"").Contains("/dev/sdb"));Reject(()=>StorageProtocol.Reply(evt,"/dev/sda",false,""));Reject(()=>StorageProtocol.Reply(evt,"/dev/sdb",true,"ERASE /dev/sda"));Reject(()=>StorageProtocol.Reply(evt,"/dev/sdb",true,"ERASE /dev/sdb"));});
    UpdateTests.Run(Test,Assert);
-   Test("Storage dialog has no erase controls and enables only prepared drives",()=>{
-    var evt=Json.Read<Dictionary<string,object>>("{\"protocol_version\":1,\"request_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"can_initialize\":true,\"disks\":[{\"device\":\"/dev/sdb\",\"model\":\"Blank\",\"transport\":\"usb\",\"sectors\":134217728,\"xfs\":false},{\"device\":\"/dev/sdc\",\"model\":\"Prepared\",\"transport\":\"sata\",\"sectors\":134217728,\"xfs\":true}]}");
+   Test("Read-only storage unmount needs separate approval",()=>{
+    var disk=new StorageDisk{device="/dev/sdb",model="External",transport="usb",sectors=488281250,xfs=true,requires_unmount=true,mountpoints=new[]{"/mnt/recording-disk"}};
+    var evt=new Dictionary<string,object>{{"protocol_version",1},{"request_id",new String('a',32)},{"can_initialize",true},{"disks",new[]{disk}}};
+    Reject(()=>StorageProtocol.Reply(evt,disk.device));Reject(()=>StorageProtocol.Reply(evt,disk.device,true,"ERASE /dev/sdb"));
+    Assert(StorageProtocol.Reply(evt,disk.device,true,"ERASE /dev/sdb",true).Contains("\"unmount_readonly\":true"));
     using(var dialog=new StorageDialog(evt)){
-     var panel=dialog.Controls[0];System.Windows.Forms.ComboBox drives=null;System.Windows.Forms.Button use=null;
-     foreach(System.Windows.Forms.Control control in panel.Controls){Assert(!(control is System.Windows.Forms.CheckBox)&&!(control is System.Windows.Forms.TextBox));if(control is System.Windows.Forms.ComboBox)drives=(System.Windows.Forms.ComboBox)control;foreach(System.Windows.Forms.Control child in control.Controls)if(child.Text=="Install")use=(System.Windows.Forms.Button)child;}
+     System.Windows.Forms.CheckBox unmount=null;System.Windows.Forms.ComboBox drives=null;System.Windows.Forms.Button use=null;
+     foreach(System.Windows.Forms.Control c in dialog.Controls[0].Controls){if(c is System.Windows.Forms.CheckBox&&c.Text.StartsWith("Unmount"))unmount=(System.Windows.Forms.CheckBox)c;if(c is System.Windows.Forms.ComboBox)drives=(System.Windows.Forms.ComboBox)c;foreach(System.Windows.Forms.Control b in c.Controls)if(b.Text=="Install")use=(System.Windows.Forms.Button)b;}
+     drives.SelectedIndex=0;Assert(unmount!=null&&!unmount.Checked&&!use.Enabled);unmount.Checked=true;Assert(use.Enabled);
+    }
+    disk.eligible=false;disk.reason="Writable mount";Reject(()=>StorageProtocol.Reply(evt,disk.device,true,"ERASE /dev/sdb",true));
+    disk.eligible=true;disk.sectors=488281249;Reject(()=>StorageProtocol.Reply(evt,disk.device));disk.sectors=488281250;disk.device="/dev/mmcblk0";Reject(()=>StorageProtocol.Reply(evt,disk.device));
+   });
+   Test("Storage formatting requires offered capability, explicit selection and exact confirmation",()=>{
+    var evt=Json.Read<Dictionary<string,object>>("{\"protocol_version\":1,\"request_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"can_initialize\":true,\"disks\":[{\"device\":\"/dev/sdb\",\"model\":\"Blank\",\"transport\":\"usb\",\"sectors\":488281250,\"xfs\":false},{\"device\":\"/dev/sdc\",\"model\":\"Prepared\",\"transport\":\"sata\",\"sectors\":488281250,\"xfs\":true}]}");
+    using(var dialog=new StorageDialog(evt)){
+     var panel=dialog.Controls[0];System.Windows.Forms.ComboBox drives=null;System.Windows.Forms.Button use=null;System.Windows.Forms.CheckBox erase=null;System.Windows.Forms.TextBox confirm=null;
+     foreach(System.Windows.Forms.Control control in panel.Controls){if(control is System.Windows.Forms.CheckBox&&control.Text.StartsWith("Erase"))erase=(System.Windows.Forms.CheckBox)control;if(control is System.Windows.Forms.TextBox)confirm=(System.Windows.Forms.TextBox)control;if(control is System.Windows.Forms.ComboBox)drives=(System.Windows.Forms.ComboBox)control;foreach(System.Windows.Forms.Control child in control.Controls)if(child.Text=="Install")use=(System.Windows.Forms.Button)child;}
      Assert(drives!=null&&use!=null&&use.Enabled&&drives.SelectedIndex==1);drives.SelectedIndex=0;Assert(!use.Enabled);Reject(()=>StorageProtocol.Reply(evt,"/dev/sdb"));drives.SelectedIndex=1;Assert(use.Enabled);Assert(StorageProtocol.Reply(evt,"/dev/sdc").Contains("\"initialize\":false"));
+     drives.SelectedIndex=0;erase.Checked=true;Assert(!use.Enabled);confirm.Text="ERASE /dev/sdc";Assert(!use.Enabled);confirm.Text="ERASE /dev/sdb";Assert(use.Enabled);Assert(StorageProtocol.Reply(evt,"/dev/sdb",true,confirm.Text).Contains("\"initialize\":true"));drives.SelectedIndex=1;Assert(!erase.Checked&&confirm.Text=="");
     }
    });
    Test("Temporary Alpine terminal details arrive before storage selection without ending monitoring",()=>{

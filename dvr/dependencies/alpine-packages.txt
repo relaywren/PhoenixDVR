@@ -5,3 +5,4 @@ tvheadend
 python3
 tzdata
 ca-certificates-bundle
+ffmpeg

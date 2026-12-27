@@ -122,6 +122,14 @@ class ViewingSettings:
         return self.data.get('timeshift_continuous') is True
 
     @property
+    def menu_overlay(self):
+        return self.data.get('menu_overlay') is True
+
+    @property
+    def resume_channel(self):
+        return self.data.get('resume', True) is True
+
+    @property
     def buffer_gb(self):
         value = self.data.get('timeshift_gb')
         return value if type(value) is int and value > 0 else None
@@ -448,6 +456,9 @@ class Menu:
         self.viewing = ViewingSettings()
         self.playback_active = False
         self.buffer_draft = 1
+        self.scan_channels = lambda: None
+        self.channel_changed = lambda uuid, enabled: None
+        self.configure_volume = lambda action: None
         self.epg_settings = EPGSettings()
         self.wifi_settings = WifiSettings()
         self.network_settings = NetworkSettings()
@@ -468,10 +479,33 @@ class Menu:
             self.items = [('Device info', 'device-info'), ('EPG settings', 'epg-settings'),
                           ('Network configuration', 'network'),
                           ('Restart', 'restart'), ('Power off', 'power-off'),
-                          ('Resume last channel on reboot: ' + ('On' if self.viewing.data.get('resume') else 'Off'), 'resume-channel'),
+                          ('Channel Configuration', 'channel-config'),
                           ('Check for Updates', 'updates'),
-                          ('Live TV Timeshift Options', 'timeshift-options'),
+                          ('Live TV', 'timeshift-options'), ('Remote Control', 'remote-control'),
                           ('Scheduled Recording Options', 'recording-options'), ('HDMI Audio', 'hdmi-audio')]
+        elif self.page == 'channel-config':
+            self.title = 'CHANNEL CONFIGURATION'
+            self.items = [('Enable / Disable Channels', 'channels-enabled'), ('Rescan Channels', 'rescan-confirm')]
+        elif self.page == 'channels-enabled':
+            self.title = 'ENABLE / DISABLE CHANNELS'
+            self.message = 'Select which channels should be enabled'
+            # TVHeadend hides disabled channels unless its admin query requests all.
+            channels = sorted(self.api.rows('channel/grid', all=1), key=lambda c: (float(c.get('number') or 0), label(c.get('name'))))
+            self.items = [(('\u2713 ' if c.get('enabled', True) else '\u2610 ') + str(c.get('number') or '') + ' ' + label(c.get('name')), c) for c in channels]
+        elif self.page == 'rescan-confirm':
+            self.title = 'RESCAN CHANNELS'
+            self.message = 'This will start a new channel scan, proceed?'
+            self.items = [('Cancel', 'back'), ('Start scan', 'scan')]
+        elif self.page == 'remote-control':
+            self.title = 'REMOTE CONTROL'
+            self.items = [('Configure Volume Buttons', 'volume-config')]
+        elif self.page == 'volume-config':
+            self.title = 'CONFIGURE VOLUME BUTTONS'
+            self.message = ("This will configure the up / down volume control buttons on your remote. When the test begins, the TV will begin playing a channel. Once it starts playing, press 'Volume UP', then 'Volume Down' without pressing any other buttons.")
+            self.items = [('Begin test', 'begin'), ('Cancel', 'cancel')]
+        elif self.page == 'volume-result':
+            self.title = 'VOLUME BUTTON TEST'
+            self.items = [('Save', 'save'), ('Retry', 'begin'), ('Cancel', 'cancel')]
         elif self.page == 'hdmi-audio':
             self.title = 'HDMI AUDIO'
             self.items = [('PCM' + (' [selected]' if self.viewing.hdmi_audio == 'pcm' else ''), 'pcm'),
@@ -481,12 +515,14 @@ class Menu:
         elif self.page in ('recording-options', 'recording-edit', 'recording-choice'):
             self.recording_options.refresh(self)
         elif self.page == 'timeshift-options':
-            self.title = 'LIVE TV TIMESHIFT OPTIONS'
+            self.title = 'LIVE TV'
             size = str(self.viewing.buffer_gb) + ' GB' if self.viewing.buffer_gb else 'Default (4 hours)'
             continuous = self.viewing.continuous_buffer
             self.items = [('Size of buffer: ' + size, 'timeshift-size'),
-                          ('Continue Recording to Buffer 24/7' + (' [selected]' if continuous else ''), 'continuous'),
-                          ('Buffer only while watching (default)' + (' [selected]' if not continuous else ''), 'watching'),
+                          (('\u2713 ' if self.viewing.menu_overlay else '\u2610 ') + 'Show menu overlay on top of live tv', 'menu-overlay'),
+                          (('\u2713 ' if self.viewing.resume_channel else '\u2610 ') + 'Resume Last Channel on reboot', 'resume-channel'),
+                          (('\u2713 ' if continuous else '\u2610 ') + 'Record live TV to buffer even when switched off', 'continuous'),
+                          (('\u2713 ' if not continuous else '\u2610 ') + 'Record live TV to buffer only after selecting a channel', 'watching'),
                           ('Back', 'back')]
             self.message = ('Keeps the last channel buffering in standby and during recordings.' if continuous else
                             'Stops in standby/recording playback; menus time out after 10 minutes.')
@@ -628,6 +664,12 @@ class Menu:
                 elif item in ('continuous', 'watching'):
                     self.viewing.save(timeshift_continuous=item == 'continuous')
                     self.refresh()
+                elif item == 'menu-overlay':
+                    self.viewing.save(menu_overlay=not self.viewing.menu_overlay)
+                    self.refresh()
+                elif item == 'resume-channel':
+                    self.viewing.save(resume=not self.viewing.resume_channel)
+                    self.refresh()
                 elif item == 'default':
                     self.viewing.save(timeshift_gb=None)
                     self.back()
@@ -666,6 +708,23 @@ class Menu:
         if self.page.startswith('updates') and self.update_settings.command(self, cmd):
             return
         item = self.items[self.selection][1]
+        if self.page in ('channel-config', 'remote-control'):
+            self.enter(item)
+            return
+        if self.page == 'channels-enabled':
+            enabled = not item.get('enabled', True)
+            RecordingOptions.checked(self.api.call('idnode/save', {'node': json.dumps({
+                'uuid': identifier(item['uuid']), 'enabled': enabled})}, post=True))
+            self.channel_changed(item['uuid'], enabled)
+            self.refresh()
+            return
+        if self.page == 'rescan-confirm':
+            if item == 'back': self.back()
+            else: self.scan_channels()
+            return
+        if self.page in ('volume-config', 'volume-result'):
+            self.configure_volume(item)
+            return
         if self.page in ('home', 'settings'):
             if item == 'resume-channel':
                 self.viewing.save(resume=not self.viewing.data.get('resume', False))

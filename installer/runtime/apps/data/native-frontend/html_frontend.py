@@ -91,6 +91,7 @@ import guide as epg  # noqa: E402  (grid guide data; needs 'frontend' registered
 
 ROOT = native.ROOT
 BASE = native.BASE
+from subtitles import Subtitles
 PORT = 9993
 ROWS = 6
 COMMANDS = ('UP', 'DOWN', 'LEFT', 'RIGHT', 'OK', 'BACK') + tuple('D' + str(n) for n in range(10))
@@ -302,8 +303,16 @@ class Controller:
         # Menu over live TV: the page draws the menu slightly transparent while the live
         # tuner keeps decoding behind it. Off whenever nothing plays (opaque menu).
         self.overlay = False
+        self.menu_hidden = False
+        self.scan_requested = False
+        self.info_mode, self.info_at, self.diagnostics = 0, 0, {}
+        self.volume_test = None
+        self.subtitle_path = None
+        self.subtitle_tracks = []
+        self.subtitles = Subtitles(self._subtitle_context)
+        self.subtitle_message = ''
         self.menu_activity = time.monotonic()
-        self.resume_due = bool(menu.viewing.data.get('live'))
+        self.resume_due = bool(menu.viewing.data.get('channel'))
         self.resume_retry = 0.0
         self.guide = epg.Guide(menu.api)
         self.menu.buffer_channel = self._buffer_channel
@@ -325,6 +334,147 @@ class Controller:
         self.led = manager_led       # front-panel LED setter (replaced in tests)
         menu.power_off = self._power_off
         menu.restart = self._restart
+        menu.scan_channels = self._request_scan
+        menu.channel_changed = self._channel_changed
+        menu.configure_volume = self._configure_volume
+
+    def _channel_changed(self, uuid, enabled):
+        self.guide.channels = None
+        self.programmes.pop(uuid, None)
+        if not enabled and (self.menu.viewing.data.get('channel') == uuid or (self.playing or {}).get('channel') == uuid):
+            self._remember_viewing(channel=None, live=False)
+            if (self.playing or {}).get('live'):
+                self.next_play = None
+                self.interrupt.set()
+            if isinstance(self.timeshift, Timeshift): self.timeshift.halt.set()
+
+    def _request_scan(self):
+        if self.setup is None: raise ValueError('Channel scanning is unavailable')
+        now = time.time()
+        if any(r.get('sched_status') == 'recording' or 0 <= int(r.get('start', 0)) - now < 600
+               for r in self.menu.api.rows('dvr/entry/grid_upcoming')):
+            raise ValueError('A recording is active or starts soon. Try scanning later.')
+        self.setup.begin_rescan()
+        self.scan_requested = True
+        self.resume_due, self.next_play = False, None
+        if self.pending is not None: self.interrupt.set()
+        def start():
+            deadline = time.monotonic() + 25
+            while self.pending is not None and time.monotonic() < deadline: time.sleep(.1)
+            try:
+                if self.pending is not None: raise ValueError('Playback did not stop. Please retry the scan.')
+                if self.timeshift is not None and self.timeshift.stop() is False:
+                    raise ValueError('Buffer capture is still stopping. Please retry.')
+                self.setup.action('OK')
+            except Exception as exc:
+                self.setup.status.write_text(json.dumps({'state':'error', 'message':str(exc)}))
+            finally:
+                self.scan_requested = False
+        threading.Thread(target=start, daemon=True).start()
+
+    def _subtitle_context(self):
+        if self.pending is None or self.subtitle_path is None: return None
+        ts = self.timeshift
+        live = bool((self.playing or {}).get('live'))
+        status = read_player_status() or {}
+        position = ts.position_ms()/1000 if live and self.live_mode == 'relay' and ts else status.get('pos', 0)/1000
+        return {'path':self.subtitle_path, 'position':position,
+                'paused':bool(status.get('state') == 2 and self.live_mode != 'relay'),
+                'first_byte':ts.freed if live and ts else 0,
+                'first_second':(ts.buffer_from() or 0) if live and ts else 0,
+                'teletext_pids':[pid for pid,kind in (ts.streams if live and ts else self.subtitle_tracks) if kind=='teletext']}
+
+    def subtitle_key(self):
+        with self.lock:
+            if self.pending is not None and not self.overlay:
+                self.subtitles.toggle()
+                self.notice, self.notice_until = self.subtitles.message, time.time()+6
+            return self._view()
+
+    def _configure_volume(self, action):
+        if action == 'cancel':
+            self.volume_test = None
+            self.menu.page, self.menu.selection = 'remote-control', 0
+            self.menu.message = ''
+            self.menu.refresh()
+            return
+        if action == 'save':
+            if not self.volume_test or self.volume_test.get('state') != 'confirmed':
+                raise ValueError('Complete the button test first')
+            old = (volume_keys() or DEFAULT_VOLUME_KEYS).split(',')
+            value = ','.join(self.volume_test['codes'] + [old[2]])
+            VOLUME_KEYS.parent.mkdir(parents=True, exist_ok=True)
+            temp = VOLUME_KEYS.with_suffix('.new')
+            temp.write_text(value + '\n'); temp.replace(VOLUME_KEYS)
+            sync_volume_keys()
+            self.volume_test = None
+            self.menu.page, self.menu.selection = 'remote-control', 0
+            self.menu.refresh(); self.menu.message = 'Volume buttons saved.'
+            return
+        channels = [c for c in self.menu.api.rows('channel/grid') if c.get('enabled', True)]
+        if not channels: raise ValueError('Enable or scan a channel before configuring the remote.')
+        channel = next((c for c in channels if c['uuid'] == self.menu.viewing.data.get('channel')), channels[0])
+        logs = [BASE/'html-frontend.log', Path('/data/nexus-tuner-manager/service.log')]
+        self.volume_test = {'state':'listening', 'codes':[], 'deadline':time.monotonic()+45,
+                            'armed_at':time.monotonic()+1,
+                            'offsets':{str(p):p.stat().st_size if p.exists() else 0 for p in logs}}
+        self.overlay, self.menu_hidden = False, False
+        stream = '/stream/channel/' + native.identifier(channel['uuid']) + '?profile=pass'
+        if self.pending:
+            self.next_play = (stream, channel, False); self.interrupt.set()
+        else:
+            self._begin(stream, channel, False); self._player_env()
+
+    def _volume_tick(self):
+        with self.lock:
+            self._volume_tick_locked()
+
+    def _volume_tick_locked(self):
+        test = self.volume_test
+        if not test or test.get('state') != 'listening': return
+        for name, offset in list(test['offsets'].items()):
+            try:
+                with open(name) as f:
+                    if os.fstat(f.fileno()).st_size < offset: offset = 0
+                    f.seek(offset); data = f.read(65536); test['offsets'][name] = f.tell()
+            except OSError: continue
+            if time.monotonic() < test.get('armed_at', 0): continue
+            for code in re.findall(r'(?:PLAYER_IR|LIVE_IR) CODE=([0-9a-fA-F]{8})', data):
+                code = code.lower()
+                if code in ('00000000','32cd4664','2ad54664','25da4664','c7384664','3dc24664','3ec14664','3cc34664','22dd4664','33cc4664'):
+                    test['state'] = 'error'
+                    break
+                if test['codes'] and code == test['codes'][-1]: continue
+                test['codes'].append(code)
+                if len(test['codes']) == 2:
+                    test['state'] = 'confirmed'
+                    break
+            if test['state'] != 'listening': break
+        if time.monotonic() >= test['deadline'] and test['state'] == 'listening': test['state'] = 'error'
+        if test['state'] != 'listening':
+            self.next_play = None
+            self.interrupt.set()
+            self.menu.page, self.menu.selection = 'volume-result', 0
+            self.menu.refresh()
+            self.menu.message = ('Buttons confirmed, shall I update the configuration?' if test['state'] == 'confirmed'
+                                 else 'Could not detect two different buttons. Select Retry to begin again.')
+            if test['state'] == 'error': self.menu.items = [('Retry', 'begin'), ('Cancel', 'cancel')]
+            self.revision += 1
+
+    def _diagnostics(self):
+        values = {}
+        ts = self.timeshift
+        if ts is not None:
+            match = re.search(r'/(\d+)/(\d+)(?:/([678]))?$', ts.source or '')
+            if match: values.update(frequency=str(int(match[1])/1000000)+' MHz', bandwidth=(match[3] or '7')+' MHz')
+            values['streams'] = ', '.join(kind + ' (PID ' + str(pid) + ')' for pid, kind in ts.streams)
+        try:
+            inputs = self.menu.api.rows('status/inputs')
+            for field in ('signal', 'snr', 'ber', 'unc'):
+                found = [str(row[field]) for row in inputs if row.get(field) is not None]
+                if found: values[field] = ', '.join(found)
+        except Exception: pass
+        self.diagnostics = values
 
     def wake_on_startup(self):
         """Every boot/service restart is visible, including updates and rollback."""
@@ -384,17 +534,17 @@ class Controller:
     def maintenance(self):
         """Runner tick: expire unattended menus and resume after backend startup/wake."""
         self.menu.update_settings.tick()
+        self._volume_tick()
+        if self.subtitles.message != self.subtitle_message:
+            self.subtitle_message = self.subtitles.message
+            self.notice, self.notice_until = self.subtitle_message, time.time()+6
         if self.timeshift is not None and hasattr(self.timeshift, 'configure'):
             self.timeshift.configure(self.menu.viewing)
         with self.lock:
-            if (not self.menu.viewing.continuous_buffer and self.overlay and (self.playing or {}).get('live') and
-                    time.monotonic() - self.menu_activity >= MENU_IDLE_SECONDS):
-                self._remember_viewing(live=False)
-                self.interrupt.set()
             if (not self.resume_due or self.standby or self.pending is not None or
                     time.monotonic() < self.resume_retry):
                 return
-            if not self.menu.viewing.data.get('resume'):
+            if not self.menu.viewing.resume_channel:
                 self.resume_due = False
                 return
             if self.setup is not None and self.setup.view() is not None:
@@ -429,6 +579,10 @@ class Controller:
             playing = self.playing or {}
             channel = playing.get('channel') if playing.get('live') else None
             if key == 'INFO':
+                now = time.monotonic()
+                self.info_mode = 2 if self.info_mode == 1 and now - self.info_at < 1.5 else 0 if self.info_mode else 1
+                self.info_at = now
+                if self.info_mode == 2: threading.Thread(target=self._diagnostics, daemon=True).start()
                 self.osd_seq += 1
             elif channel is None:
                 pass
@@ -507,6 +661,7 @@ class Controller:
             if self.pending is not None and self.overlay:
                 if m.page == 'home':
                     self.overlay = False
+                    self.menu_hidden = False
                 else:
                     m.stack, m.page, m.pending, m.message, m.selection = [], 'home', None, '', 0
                     m.refresh()
@@ -763,6 +918,7 @@ class Controller:
         events = self._programmes_async(uuid) if uuid else []
         now = time.time()
         shown = [{'title': text(e.get('title'), 80) or 'Untitled', 'start': int(e['start']),
+                  'description': text(e.get('description') or e.get('summary'), 800),
                   'stop': int(e['stop']), 'start_time': hhmm(e['start']),
                   'times': hhmm(e['start']) + ' – ' + hhmm(e['stop']),
                   'rec': bool(e.get('dvrUuid')) and str(e.get('dvrState', '')) not in ('', 'missed')}
@@ -802,6 +958,9 @@ class Controller:
         if self.setup is not None:
             setup = self.setup.view()
             if setup is not None:
+                if self.scan_requested:
+                    setup = dict(setup,state='running',heading='Preparing channel scan',
+                                 message='Stopping playback and buffer capture...',button='',choices=[])
                 return {'revision':self.revision, 'page':'setup', 'title':'Welcome', 'rows':[],
                         'selected':0, 'status':setup.get('message', ''), 'playback':False,
                         'clock':clock(), 'setup':setup}
@@ -833,12 +992,15 @@ class Controller:
             view['guide_entry'] = m.guide_entry
         if m.page.startswith('recording-'):
             view['status'] = text(status, 240)
+        if m.page in ('volume-config', 'volume-result'):
+            view['status'] = text(status, 650)
         if m.page == 'recording-choice':
             view['choice_position'], view['choice_count'] = m.selection + 1, len(m.items)
         if m.page == 'updates':
             view['update_busy'] = m.update_settings.is_active()
         if self.pending is not None and self.overlay:
             view['overlay'] = True
+            view['menu_video'] = self.menu.viewing.menu_overlay and not self.menu_hidden
         if m.page == 'live':
             # Channel logos for the visible rows ('' = show the number), via /img/<n>.
             view['icons'] = [epg.image(x[1].get('icon_public_url') or x[1].get('icon'))
@@ -864,6 +1026,14 @@ class Controller:
             view['playing']['digits'] = self.digits
             view['playing']['notice'] = self.notice if time.time() < self.notice_until else ''
             view['playing']['osd'] = self.osd_seq
+            view['playing']['info_mode'] = self.info_mode
+            view['playing']['diagnostics'] = self.diagnostics
+            view['playing']['subtitles'] = self.subtitles.enabled
+            view['playing']['subtitle_revision'] = self.subtitles.revision
+            view['playing']['subtitle_text'] = self.subtitles.text
+            view['playing']['subtitle_bitmap'] = bool(self.subtitles.frame)
+            if self.volume_test and self.volume_test.get('state') == 'listening':
+                view['playing']['notice'] = 'Press Volume ' + ('DOWN' if self.volume_test['codes'] else 'UP')
         if self.standby:
             view['standby'] = True
         elif self.pending is None and (splash := boot_splash()):
@@ -881,10 +1051,11 @@ class Controller:
             self.menu_activity = time.monotonic()
             if self.overlay and cmd == 'BACK' and self.menu.page == 'home' and not self.menu.stack:
                 self.overlay = False   # Back from Home: just the picture again
+                self.menu_hidden = False
                 self.revision += 1
                 return self._view()
             if self.setup is not None and self.setup.view() is not None:
-                self.setup.action(cmd)
+                if not self.scan_requested: self.setup.action(cmd)
                 self.revision += 1
                 return self._view()
             watch, replaced = None, False
@@ -938,6 +1109,10 @@ class Controller:
         local = None if not stream.startswith('/dvrfile/') else (
             growing_recording(item) if active else local_recording(item))
         self.pending = (stream, active, local)
+        self.menu_hidden = False
+        self.subtitles.stop()
+        self.subtitle_path = None
+        self.info_mode, self.diagnostics = 0, {}
         self.resume_due = False
         match = CHANNEL_PATH.match(stream)
         self._remember_viewing(**({'channel': match.group(1), 'live': True} if match else {'live': False}))
@@ -947,6 +1122,7 @@ class Controller:
         except (KeyError, TypeError, ValueError):
             duration = 0
         self.playing = {'title': text(title, 80), 'duration': duration,
+                        'description': text(item.get('description') or item.get('summary'), 800),
                         'live': stream.startswith('/stream/')}
         if stream.startswith('/stream/'):
             icon = epg.image(item.get('icon_public_url') or item.get('icon'))
@@ -1091,12 +1267,14 @@ class Controller:
             if self.pending is None or self.live_source not in ('tuner', 'relay') or self.live_mode != 'relay':
                 return False
             self._show_overlay()
+            self.menu_hidden = True
             self.menu.stack, self.menu.page, self.menu.pending, self.menu.selection = [], 'home', None, 0
             self.menu.refresh()
             self.revision += 1
             return True
 
     def finish_playback(self, preserve_viewing=False):
+        self.subtitles.stop()
         with self.lock:
             try:
                 self._save_position()
@@ -1118,7 +1296,11 @@ class Controller:
             self.next_play = None
             if not self.standby and not self.resume_due and not preserve_viewing:
                 self._remember_viewing(live=False)
-            self.menu.message = '' if self.standby else 'Playback finished'
+            if self.volume_test and self.volume_test.get('state') in ('confirmed', 'error'):
+                self.menu.message = ('Buttons confirmed, shall I update the configuration?' if self.volume_test['state'] == 'confirmed'
+                                     else 'Could not detect two different buttons. Select Retry to begin again.')
+            else:
+                self.menu.message = '' if self.standby else 'Playback finished'
             if self.after_play == 'guide' and not self.standby:
                 try:
                     self._open_guide()
@@ -1186,6 +1368,10 @@ class MenuHandler(http.server.BaseHTTPRequestHandler):
             self.send(200, page.encode(), 'text/html; charset=utf-8')
         elif self.path == '/api/view':
             self.send(200, self.server.controller.view())
+        elif self.path.startswith('/api/subtitle.png?'):
+            frame = self.server.controller.subtitles.frame
+            if frame: self.send(200, frame, 'image/png')
+            else: self.send(404, {'error':'no subtitle frame'})
         elif self.path.startswith('/api/epg?'):
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             try:
@@ -1238,6 +1424,8 @@ class MenuHandler(http.server.BaseHTTPRequestHandler):
                 self.send(200, {'ok': True})
             elif self.path == '/api/live-pause':
                 self.send(200, {'ok': self.server.controller.live_pause()})
+            elif self.path == '/api/subtitle':
+                self.send(200, self.server.controller.subtitle_key())
             elif self.path == '/api/live-stop':
                 self.send(200, {'ok': self.server.controller.live_exit()})
             elif self.path == '/api/live-key':
@@ -1298,6 +1486,8 @@ class Runner:
         if ts is None or not isinstance(ts, Timeshift):
             return
         settings = self.c.menu.viewing
+        if self.c.scan_requested or self.c.setup is not None and self.c.setup.view() is not None:
+            return
         ts.configure(settings)
         watching = bool((self.c.playing or {}).get('live')) and not self.c.standby
         if watching:
@@ -1352,9 +1542,9 @@ class Runner:
                 growing = self.launch_index(local[0], local[1])
                 ok = wait_for_data(grown_nav, growing, self.stop, 10)
                 print('PLAYBACK_GROWING_INDEX=' + str(int(ok)), flush=True)
-                player = self.launch_player(local[0], True, local[1] if ok else None)
+                player = self._launch(local[0], True, local[1] if ok else None)
             elif local:
-                player = self.launch_player(local[0], False, local[1])
+                player = self._launch(local[0], False, local[1])
             else:
                 buffered = None
                 mode = tuning('live-start', 'tuner')
@@ -1381,7 +1571,7 @@ class Runner:
                     # Live TV from the on-disk pause buffer: pause/rewind/FF via its growing index.
                     live = True
                     PLAYER_AUDIO[:] = audio_args(getattr(self.timeshift, 'streams', []))
-                    player = self.launch_player(buffered[0], True, buffered[1])
+                    player = self._launch(buffered[0], True, buffered[1])
                 elif not self.stop.is_set():
                     self.tokens[token] = stream
                     player = self.launch_player('http://127.0.0.1:9992' + token, active)
@@ -1420,7 +1610,20 @@ class Runner:
             self.c.finish_playback(preserve_viewing=self.stop.is_set())
 
     def _launch(self, *args):
-        self._current = self.launch_player(*args)
+        ts = self.timeshift
+        if hasattr(self, 'c') and args and args[0].startswith('/'):
+            self.c.subtitle_path = str(ROOT) + args[0]
+            try:
+                with open(self.c.subtitle_path,'rb') as f:self.c.subtitle_tracks=stream_pids(f.read(2<<20))
+            except OSError:self.c.subtitle_tracks=[]
+        metadata = ts.playback_env() if (isinstance(ts, Timeshift) and args and
+                                        args[0] == getattr(ts, 'chroot_dir', CHROOT_TIMESHIFT) + '/live.ts') else {}
+        PLAYER_EXTRA_ENV.update(metadata)
+        try:
+            self._current = self.launch_player(*args)
+        finally:
+            for key in metadata:
+                PLAYER_EXTRA_ENV.pop(key, None)
         return self._current
 
     def _relay(self, stream, token):
@@ -1452,11 +1655,13 @@ class Runner:
         if retained:
             manager_decode(True)  # The background session is now open; its startup cannot undo this.
         full = audio_args(ts.wait_streams(self.stop, 3))
+        c.subtitle_path = str(ts.folder/'live.ts') if isinstance(ts, Timeshift) else None
         c.live_switch.clear()
         c.live_stop.clear()
         c.live_mode, c.live_source = 'relay', 'tuner'
         print('LIVE_TUNER SOURCE=' + source.rsplit('/live/', 1)[-1], flush=True)
         player, near, was_paused, resumed = None, 0, False, False
+        decoding = True
         while not self.stop.wait(0.2):
             c.maintenance()
             if ts.writer is None or not ts.writer.is_alive():
@@ -1465,6 +1670,10 @@ class Runner:
             if c.interrupt.is_set():
                 break   # channel change or standby
             if c.live_mode == 'relay':
+                visible = not c.overlay or (c.menu.viewing.menu_overlay and not c.menu_hidden)
+                if visible != decoding:
+                    manager_decode(visible)
+                    decoding = visible
                 if c.live_stop.is_set():
                     c.live_stop.clear()
                     c.live_exit()
@@ -1475,6 +1684,7 @@ class Runner:
                     continue
                 c.live_switch.clear()
                 manager_decode(False)
+                decoding = False
                 if self.status_file is not None:
                     try:
                         self.status_file.unlink()
@@ -1484,6 +1694,9 @@ class Runner:
                 PLAYER_EXTRA_ENV['PLAYER_START_PAUSED'] = '1'
                 # Play, then pause once a picture is up (-startPaused showed black).
                 PLAYER_EXTRA_ENV['PLAYER_PAUSE_AFTER_START'] = '1'
+                if c.volume_test and c.volume_test.get('state') == 'listening':
+                    PLAYER_EXTRA_ENV.pop('PLAYER_PAUSE_AFTER_START', None)
+                    PLAYER_EXTRA_ENV['PLAYER_START_PAUSED'] = '0'
                 PLAYER_AUDIO[:] = full
                 try:
                     player = self._launch(ts.chroot_dir + '/live.ts', True, ts.chroot_dir + '/live.nav')
@@ -1501,7 +1714,6 @@ class Runner:
                         break
                     # Return to menus without releasing the tuner or growing buffer.
                     player = None
-                    manager_decode(True)
                     c.live_mode = 'relay'
                     c.live_exit()
                     continue
@@ -1527,6 +1739,7 @@ class Runner:
                     self.stop_player(player)
                     player = None
                     manager_decode(True)
+                    decoding = True
                     c.live_mode, near = 'relay', 0
                     print('LIVE_SWITCH TO=TUNER', flush=True)
         if player is None:
@@ -1553,11 +1766,20 @@ class Runner:
             c.maintenance()
             if c.interrupt.is_set():
                 break
+            if c.live_mode == 'relay' and c.overlay and (not c.menu.viewing.menu_overlay or c.menu_hidden):
+                if player is not None:
+                    self.stop_player(player)
+                    player = None
+                continue
+            if player is None:
+                PLAYER_AUDIO[:] = relay_audio
+                player = self._relay(stream, token)
             if player.poll() is not None:
                 if player.returncode != 0:
                     break
                 PLAYER_AUDIO[:] = relay_audio
-                player = self._relay(stream, token)
+                player = None
+                c.live_mode = 'relay'
                 c.live_exit()
                 continue
             if c.live_mode == 'relay' and c.live_switch.is_set():
@@ -1601,7 +1823,7 @@ class Runner:
                     player = self._relay(stream, token)
                     near = 0
                     print('LIVE_SWITCH TO=LIVE', flush=True)
-        return player
+        return player if player is not None else _Finished()
 
     def run(self):
         crashes = []
@@ -1846,7 +2068,7 @@ STREAM_TYPES = {0x02: 'mpeg2', 0x1b: 'h264', 0x24: 'h265', 0x03: 'mpeg', 0x04: '
 AUDIO_DESCRIPTORS = {0x6a: 'ac3', 0x7a: 'ac3plus', 0x7c: 'aacplus'}   # DVB private (type 0x06) audio
 
 
-def stream_pids(data):
+def stream_pids(data, metadata=False):
     """Elementary streams [(pid, kind)] from the first PAT/PMT in TS bytes, for the log."""
     pmt, found = None, []
     for i in range(0, len(data) - 187, 188):
@@ -1878,6 +2100,8 @@ def stream_pids(data):
                         kind = AUDIO_DESCRIPTORS[p[d]]
                     elif p[j] == 0x06 and p[d] == 0x56:
                         kind = 'teletext'
+                    elif p[j] == 0x06 and p[d] == 0x59:
+                        kind = 'dvb-subtitles'
                     elif p[d] == 0x0a and p[d + 1] >= 4 and d + 6 <= end and p[d + 5] in (2, 3):
                         described = True   # ISO 639 audio_type: audio description track
                     d += 2 + p[d + 1]
@@ -1885,8 +2109,8 @@ def stream_pids(data):
                     kind += '-ad'
                 found.append((es, kind))
                 j += 5 + info
-            return found
-    return found
+            return (found, (p[off + 8] & 0x1f) << 8 | p[off + 9]) if metadata else found
+    return (found, 0) if metadata else found
 
 
 # The box's HDMI audio plays AC3 (passed to the TV) and AAC/HE-AAC, but MPEG Layer 2 gave
@@ -2085,6 +2309,47 @@ class Timeshift:
         self.settings, self.settings_key = None, None
         self.reserve_bytes, self.index_bytes = 0, 0
         self.freed_at = None
+        self.session = secrets.token_hex(16)
+        self.pcr = 0
+        self.metadata_lock = threading.RLock()
+
+    def _metadata(self):
+        """Atomic, session-bound stream description and retained seek boundary."""
+        with self.metadata_lock:
+            self._write_metadata()
+
+    def _write_metadata(self):
+        if not self.streams:
+            return
+        video = next(((pid, kind) for pid, kind in self.streams
+                      if kind in ('mpeg2', 'h264', 'h265')), (0, 'none'))
+        audio = audio_args(self.streams)
+        apid, akind = (int(audio[1]), audio[3]) if audio else (0, 'none')
+        # A boundary inside a TS block need not start on a decodable frame.
+        first = (self.buffer_from() or 0) * 1000 + (3000 if self.freed else 0)
+        value = 'PHOENIX_TIMESHIFT_V1 %s %d %s %d %s %d %d\n' % (
+            self.session, video[0], video[1], apid, akind, self.pcr, first)
+        tmp = self.folder/'live.ts.meta.new'
+        tmp.write_text(value, encoding='ascii')
+        os.replace(tmp, self.folder/'live.ts.meta')
+
+    def _read_streams(self):
+        # Also recovers metadata for an already rolled buffer without reading holes.
+        with open(self.folder/'live.ts', 'rb') as f:
+            offset = (self.freed + 187) // 188 * 188
+            f.seek(offset)
+            streams, pcr = stream_pids(f.read(2 << 20), metadata=True)
+        if streams:
+            self.streams, self.pcr = streams, pcr
+            self._metadata()
+        return self.streams
+
+    def playback_env(self):
+        if not self.streams or not self.pcr:
+            self._read_streams()
+        self._metadata()
+        return {'PLAYER_BUFFER_META': self.chroot_dir + '/live.ts.meta',
+                'PLAYER_BUFFER_ID': self.session}
 
     def configure(self, settings, new_session=False):
         self.settings = settings
@@ -2140,6 +2405,7 @@ class Timeshift:
                     self.freed_at = next((stamp for stamp, size in marks if size >= upto), marks[-1][0])
                 while marks and (marks[0][1] <= upto or (limit is not None and marks[0][0] < limit)):
                     marks.pop(0)
+                self._metadata()
                 print('TIMESHIFT_TRIMMED FREED=' + str(upto), flush=True)
             else:
                 print('TIMESHIFT_TRIM_UNSUPPORTED', flush=True)
@@ -2181,8 +2447,7 @@ class Timeshift:
                     out.flush()
                     self.written += len(data)
                     if not self.streams and 188 * 64 <= self.written <= (2 << 20):
-                        with open(ts, 'rb') as first:
-                            self.streams = stream_pids(first.read(self.written))
+                        self._read_streams()
                     if self.written - mark_at >= TIMESHIFT_PUNCH_STEP:
                         mark_at = self.written
                         marks.append((time.time(), self.written))
@@ -2212,6 +2477,7 @@ class Timeshift:
         self.written, self.error, self.started_at, self.freed = 0, None, None, 0
         self.stream, self.source, self.freed_at, self.index_bytes = stream, None, None, 0
         self.streams = []
+        self.session, self.pcr = secrets.token_hex(16), 0
         self.buffering = True
         self.writer = threading.Thread(target=self._record, args=(stream, ts, self.halt), daemon=True)
         self.writer.start()
@@ -2225,9 +2491,7 @@ class Timeshift:
             self.stop()
             return None
         try:
-            with open(ts, 'rb') as f:
-                streams = stream_pids(f.read(self.ready_bytes))
-            self.streams = streams
+            streams = self._read_streams()
             print('TIMESHIFT_STREAMS ' + ' '.join('0x%x:%s' % s for s in streams), flush=True)
         except OSError:
             pass
@@ -2269,6 +2533,7 @@ class Timeshift:
         self.written, self.error, self.started_at, self.freed = 0, None, None, 0
         self.stream, self.source, self.freed_at, self.index_bytes = stream, source, None, 0
         self.streams, self.buffering = [], False
+        self.session, self.pcr = secrets.token_hex(16), 0
         self.writer = threading.Thread(target=self._record,
                                        args=(stream, self.folder/'live.ts', self.halt, source, background), daemon=True)
         self.writer.start()
@@ -2287,8 +2552,7 @@ class Timeshift:
         while not stop.is_set() and time.monotonic() < deadline:
             if self.written >= 64 << 10:
                 try:
-                    with open(self.folder/'live.ts', 'rb') as f:
-                        streams = stream_pids(f.read(min(self.written, 2 << 20)))
+                    streams = self._read_streams()
                 except OSError:
                     streams = []
                 if any(k in AUDIO_PREFERENCE or k == 'mpeg' for _, k in streams):
@@ -2313,7 +2577,7 @@ class Timeshift:
             return False
 
     def _remove(self):
-        for name in ('live.ts', 'live.nav'):
+        for name in ('live.ts', 'live.nav', 'live.ts.meta', 'live.ts.meta.new'):
             try:
                 (self.folder/name).unlink()
             except OSError:

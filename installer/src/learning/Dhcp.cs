@@ -120,7 +120,7 @@ namespace PhoenixSetup.Learning {
    }
    log("Current-session bootstrap reached from "+plan.Dvr+"; selected-interface ARP identity verified as "+BitConverter.ToString(mac)+". A fresh DHCP ACK is not required for this existing connection.");
   }
-  public DhcpServer(Adapter adapter,AddressPlan plan,Action<string> log){this.adapter=adapter;this.plan=plan;this.log=log;lease=new DhcpLease(plan,adapter.Index,adapter.Mac);}
+  public DhcpServer(Adapter adapter,AddressPlan plan,Action<string> log){if(adapter.Wireless)throw new IOException("DHCP setup is only available on a direct Ethernet connection.");this.adapter=adapter;this.plan=plan;this.log=log;lease=new DhcpLease(plan,adapter.Index,adapter.Mac);}
   public void Start(){
    try{
     socket=new Socket(AddressFamily.InterNetwork,SocketType.Dgram,ProtocolType.Udp);

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 from xmltv import Store, EXTRA_FEEDS, read, write
@@ -18,6 +19,26 @@ class InitialSetup:
         self.process = None
         self.epg = self.base/'setup-epg.json'
         self.message = ''
+        self.rescan = False
+        self.finishing = False
+        self.selection = 0
+        self.stopping = False
+
+    def begin_rescan(self):
+        if self._alive(self._read()):
+            raise ValueError('A channel scan is already running')
+        self.rescan, self.finishing, self.selection = True, False, 0
+        write(self.status, {'state': 'waiting'})
+
+    def stop(self):
+        if self.stopping: return
+        self.stopping = True
+        def stop_job():
+            try:
+                subprocess.run([sys.executable, '-I', '/data/phoenix/tvheadend/setup.py', 'stop'],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+            finally: self.stopping = False
+        threading.Thread(target=stop_job, daemon=True).start()
 
     def _read(self):
         try:
@@ -37,9 +58,11 @@ class InitialSetup:
 
     def view(self):
         state = self._read()
-        if not self.pending.exists() and (not state or self.accepted.exists()):
+        if not self.rescan and not self.pending.exists() and (not state or self.accepted.exists()):
             return None
         if state.get('state') == 'complete' and not self.pending.exists():
+            if self.rescan:
+                return dict(state, button='Done', heading='Channel scan complete')
             choice = read(self.epg, {'stage': 'choice', 'selection': 0})
             stage, selection = choice['stage'], choice.get('selection', 0)
             if stage != 'complete':
@@ -58,11 +81,14 @@ class InitialSetup:
                 message=choice.get('message', '') + ' Press OK to open the main menu.')
         if state.get('state') == 'running':
             if self._alive(state):
-                return dict(state, button='', heading='Setting up Phoenix')
+                return dict(state, button='Stop scan', choices=['Stop scan'], selected=0,
+                            heading='Scanning channels' if self.rescan else 'Setting up Phoenix')
             # A reboot or failed process must never leave a permanent spinner.
             state = dict(state, state='error', message='Setup was interrupted. Check your antenna connection and press Retry.', error='Setup was interrupted.')
         if state.get('state') == 'error':
-            return dict(state, button='Retry', heading='Setup needs attention')
+            return dict(state, button='Save found channels and exit' if self.selection else 'Retry', heading='Scan needs attention',
+                        choices=['Retry', 'Save found channels and exit'], selected=self.selection,
+                        detail='You can keep the channels found so far, even if reception prevented a complete scan.')
         return {'state':'waiting', 'stage':'welcome', 'heading':'Welcome to Phoenix',
                 'message':'Press Start to begin scanning for channels.',
                 'detail':'Connect your antenna before you start. You can leave this screen open until you are ready.', 'button':'Start', 'current':0, 'total':0}
@@ -70,7 +96,8 @@ class InitialSetup:
     def _launch(self):
         log = (self.base/'firstboot.log').open('a')
         try:
-            return subprocess.Popen(['/bin/sh', '/usr/local/sbin/channel-setup', 'firstboot'],
+            return subprocess.Popen(['/bin/sh', '/usr/local/sbin/channel-setup',
+                                     'finish-found' if self.finishing else 'rescan' if self.rescan else 'firstboot'],
                                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                     start_new_session=True)
         finally:
@@ -79,8 +106,19 @@ class InitialSetup:
     def action(self, command='OK'):
         with self.lock:
             state = self.view()
-            if state is None or state.get('state') == 'running':
+            if state is None:
                 return
+            if state.get('state') == 'running':
+                if command in ('OK', 'STOP'): self.stop()
+                return
+            if state.get('state') == 'error':
+                if command in ('UP', 'DOWN', 'LEFT', 'RIGHT'):
+                    self.selection = 0 if command in ('UP', 'LEFT') else 1
+                    return
+                if command == 'BACK':
+                    self.selection = 1
+                    return
+                self.finishing = self.selection == 1
             if state.get('state') == 'epg-choice':
                 choice = read(self.epg, {'stage': 'choice', 'selection': 0})
                 stage, selection = choice['stage'], choice.get('selection', 0)
@@ -114,13 +152,17 @@ class InitialSetup:
             if command != 'OK':
                 return
             if state.get('state') == 'complete':
+                if self.rescan:
+                    self.rescan = False
+                    self.accepted.touch()
+                    return
                 self.accepted.touch()
                 return
             # The setup shell has a separate exclusive lock as well.
             self.base.mkdir(parents=True, exist_ok=True)
             self.accepted.unlink(missing_ok=True)
-            initial = {'state':'running', 'stage':'configuring', 'message':'Configuring TV Headend…',
-                       'current':0, 'total':0, 'updated':time.time()}
+            initial = dict(self._read()) if self.finishing else {'stage':'configuring','current':0,'total':0}
+            initial.update(state='running', message='Saving found channels…' if self.finishing else 'Configuring TV Headend…',updated=time.time())
             tmp = self.status.with_suffix('.new')
             tmp.write_text(json.dumps(initial)); tmp.replace(self.status)
             try:

@@ -10,6 +10,26 @@ import sweep
 
 
 class ScanTests(unittest.TestCase):
+    def test_sweep_reports_numeric_partial_results_before_later_interruption(self):
+        events=[]
+        def probe(frequency,bandwidth):
+            if frequency==177500000:return True
+            raise RuntimeError('scan stopped')
+        with self.assertRaises(RuntimeError):
+            sweep.sweep([('one',177500000,7),('two',191500000,7)],(0,),lock=probe,log=events.append)
+        progress=[json.loads(line.split(' ',1)[1]) for line in events if line.startswith('SETUP_PROGRESS ')]
+        found=next(row['found_muxes'] for row in progress if row.get('found_muxes'))
+        self.assertEqual(found,[{'frequency':177500000,'bandwidth':7,'name':'one'}])
+
+    def test_partial_capacity_approves_only_successfully_checked_muxes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'muxes.txt';path.write_text('177500000 7 one\n191500000 7 two\n')
+            def check(frequency,bandwidth,seconds):
+                if frequency==191500000:raise ValueError('low signal')
+                return {'frequency':frequency}
+            with patch.object(capacity,'check_one',side_effect=check):capacity.validate(path,partial=True)
+            self.assertEqual(capacity.load_muxes(path),[(177500000,7)])
+            self.assertEqual(path.with_suffix('.txt.ready').read_text().strip(),'%08x'%capacity.crc32_mpeg(path.read_bytes()))
     def test_band_plan_is_probed_and_offsets_and_bandwidth_are_preserved(self):
         calls = []
         def lock(frequency, bandwidth):

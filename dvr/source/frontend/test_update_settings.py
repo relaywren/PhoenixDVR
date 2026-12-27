@@ -257,6 +257,7 @@ class DeviceTests(unittest.TestCase):
 
 class MenuTests(unittest.TestCase):
     def setUp(self):
+        test_frontend.isolate_viewing(self)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.path = Path(temporary.name)/'online-update.json'

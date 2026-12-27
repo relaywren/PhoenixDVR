@@ -16,6 +16,8 @@ NAMING_PATTERN=re.compile(rb'(?i)(?<![a-z0-9_])'+re.escape(NAMING_TERMS[0])+rb'(
 # This exact upstream OS is retained byte-for-byte. Its generic English words
 # and external API symbols are reported separately, never treated as our labels.
 UPSTREAM_OS_SHA256='9a69cf0b507d766f5bc4403c91ae7f77f4f49bdb1762022c3d650a8234bfac9b'
+# Unmodified signed-APK XFS tools, verified separately by the payload builder.
+UPSTREAM_TOOLS_SHA256='84944e763d10da765d3e6f813b850ac51ae71e5263e3b0c4af1ff0c4ea3242bd'
 def naming_match(data):
  variants=(data,data.decode('utf-16-le',errors='ignore').encode('utf-8'),data[1:].decode('utf-16-le',errors='ignore').encode('utf-8'))
  return any(NAMING_PATTERN.search(v) for v in variants)
@@ -60,7 +62,7 @@ def verify(paths,baseline_exceptions=()):
   nonlocal budget
   stats['files']+=1;budget+=len(data)
   if depth>8 or stats['files']>50000 or budget>2*1024**3:raise ValueError('Release inspection limit exceeded')
-  upstream=upstream or (name.endswith('base-rootfs.tar.gz') and hashlib.sha256(data).hexdigest()==UPSTREAM_OS_SHA256)
+  upstream=upstream or (name.endswith('base-rootfs.tar.gz') and hashlib.sha256(data).hexdigest()==UPSTREAM_OS_SHA256) or (name.endswith('storage-tools.tar.gz') and hashlib.sha256(data).hexdigest()==UPSTREAM_TOOLS_SHA256)
   is_archive=data.startswith(b'PK\x03\x04') or name.lower().endswith(('.tar.gz','.tgz','.tar'))
   if not is_archive and (naming_match(data) or NAMING_PATTERN.search(name.encode('utf-8'))):
    entry={'file':name,'problem':'Prohibited product/model name'}

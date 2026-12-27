@@ -1,8 +1,23 @@
 # Building Phoenix Device Setup
 
+The build56 installer retains the classic formatting restored by build51-classic1. Magnified
+view and the custom DPI/scaling layout remain removed.
+Run the normal C# build checks and inspect `--screenshot-update <output.png>`
+and `--screenshot-connect <output.png>`, with `--advanced` where appropriate.
+A client-only package revision must preserve the existing signed DVR update
+bytes and record new executable/ZIP digests separately.
+
 Run commands from the repository root. All project paths below are relative to it.
 
 ## Unified installer
+
+The build50-wifi1 Windows variant adds **My PC does not have ethernet** on Get
+ready. This selects manual DVR settings through the household router and Wi-Fi;
+it never enables the DHCP server on Wi-Fi. That historical variant reused its reviewed build50 companion. The current
+installer uses the companion pinned in `src/LearningRelease.cs`. See docs/DESIGN.md for the router bridging
+requirements and outstanding physical acceptance. Offline page previews are
+`--screenshot-wifi-ready`, `--screenshot-wifi-connect` and
+`--screenshot-wifi-settings`, each followed by an output PNG filename.
 
 The Windows executable opens the complete home page with setup, updater and repair.
 New-device setup defaults to automatic DHCP and the direct browser connection,
@@ -21,13 +36,14 @@ The approved direct-Ethernet diagram is embedded losslessly in
 `src/ConnectionDiagram.cs`, like the existing logo, so source-only exports can
 reproduce it without external artwork files. It appears only on the default
 Connect your DVR page.
-The current companion DVR runtime is build50, including HDMI audio, LCN-based XMLTV,
-post-scan guide selection, series tabs and buffer-channel focus.
+The build56 installer contains the tested build55 DVR runtime and its unchanged
+signed update, plus the tested drive-selection, XFS formatting and read-only
+unmount flow. The owner confirmed physical drive formatting succeeds.
 Visible UI names are version independent. Package validation still pins the
 reviewed companion payload; accepting independently published future packages
 without rebuilding the EXE requires a separate authenticated package contract.
 
-For the combined installer, put the matching build50 companion installer at
+For the combined installer, put this release's matching companion installer at
 `inputs/installer.zip`, then use the dedicated importer to reproduce the reviewed USB payload exactly:
 
 ```powershell
@@ -36,7 +52,8 @@ powershell -NoProfile -File tools/build.ps1 -Output build -Python python
 node tests/learning-browser-checks.cjs
 ```
 
-The importer pins payload.json and verifies every payload member. Source exports
+The importer reads the reviewed payload.json hash from `src/LearningRelease.cs`,
+so it uses the same pin as the client, and verifies every payload member. Source exports
 include all learning C# sources and embedded HTML. The discovery network code is
 derived from the hardware-tested stock connection prototype; its runtime is
 limited to the selected PC address and DVR peer. A self-signed server certificate
@@ -44,7 +61,7 @@ is generated for learned names without modifying trust stores.
 
 For runtime changes, use the development assembly commands below, regenerate all
 nested checksums, and pin the reviewed payload/clean-boot SHA-256 in LearningRelease.cs
-and import-learning-payload.py before building the combined installer. Native outputs
+before building the combined installer. The importer uses that same payload pin. Native outputs
 can be reused only when every native input/output hash matches its source lock.
 
 ## Requirements
@@ -124,12 +141,19 @@ The Windows executable is `build/PhoenixSetup.exe`. Its USB payload is under
 `build/usb-payload`. The build script uses an optimized release configuration and
 runs the C#, GUI and USB-formatting checks.
 
-The installer does not partition or format its SATA/external USB storage drive.
-Prepare replacement disks separately with a first XFS partition compatible with
-the DVR's Linux 4.1 kernel (legacy XFS v4; modern default features may not work).
-Eligible drives require at least 64 GiB and 512-byte logical sectors. The USB
-payload does not include storage formatting tools; the old `--storage-tools`
-build option is removed. Boot-stick FAT32 preparation on the PC is unchanged.
+Eligible storage drives require at least 250 GB and 512-byte logical sectors.
+Prepared first partitions must use legacy XFS v4 compatible with Linux 4.1.
+Development payload builders optionally import the reviewed, hash-pinned
+`inputs/storage-tools.tar.gz` through `copy_storage_tools()` in build-payload.py.
+Without that bundle, replacement drives must be prepared separately. With it,
+the RAM installer offers explicit formatting after exact device-name approval
+and a separate warning. Serial/WWID is optional; kernel identity and geometry
+are rechecked. Read-only mounted drives require a separate unmount approval;
+writable/system mounts, swap and active holders remain blocked.
+The tools run with their isolated loader in RAM. Boot-stick FAT32 preparation
+on the PC is unchanged. The owner confirmed physical formatting succeeds with the tested storage flow.
+Host tests never write a physical disk; complete installation acceptance remains
+separate.
 The payload output must be a new directory.
 The HDMI page offers F2/local confirmation to enable its USB-keyboard
 root shell. Add `--local-terminal` to pre-enable it for a debug build, or
@@ -319,12 +343,13 @@ The base .zip is the complete Windows installer and USB payload. The
 -windows-source.zip and -development.zip are byte-identical Windows source
 exports; -source.zip is the separate DVR source export. Signed updates use
 phoenix-update-YYYY-MM-DD-buildNN.tar.gz. Publish filename-specific SHA-256
-sidecars for every archive. Release/version metadata must identify the same build.
+sidecars for every archive. Installer and payload metadata identify the installer
+build; unchanged runtime/update metadata retain their original DVR build.
 
 The DHCP4 setup payload includes count-only dependency verification/copy progress.
 Prepare the USB with this companion package to receive the new on-device scripts;
 previous DHCP1-3 sticks retain their older messages and do not match this payload
-pin. Current DVR application images are build50. Detailed dependency selections remain
+pin. Current DVR application images are build55. Detailed dependency selections remain
 in the diagnostic report; normal progress uses file X of Y.
 
 The DHCP6 companion carries the neutral-text runtime revision. Native binaries
@@ -348,14 +373,15 @@ API symbols. Keep release-audit exceptions hash-verified and report upstream
 matches separately. The exception does not cover Phoenix-authored wrappers,
 documentation or UI, and does not waive integrity, signature or other release
 checks.
-Release versions and package names use build50 without editorial suffixes.
+Installer versions and package names use build56 without editorial suffixes;
+the bundled DVR runtime and signed update retain their build55 version.
 
 Build with `tools/build.ps1` for the single combined installer. Its home page
 retains setup, updater and repair. New-device setup defaults to the automatic
 isolated Ethernet method; **Use Legacy Installer** on the preparation page selects
 the preserved remote-control flow. Publish one installer ZIP, with its source
 companions and signed update, rather than separate standard/legacy downloads.
-This release bundles the accepted build50 DVR code with the combined Windows UI.
+This release bundles the tested build55 DVR code with the combined Windows UI.
 
 PNG setup illustrations are reproducible with `tools/render-setup-art.ps1`.
 The tool generates shaded assets and embeds their pixel-only PNG bytes into
@@ -374,3 +400,7 @@ Connect now asks the user to turn on the DVR before pressing I'm Ready so
 Windows can activate the Ethernet port before configuring the temporary address.
 HDMI is optional when a TV or monitor is nearby. The following page says
 Connecting to your DVR and does not ask for power-on again.
+
+The clean build56 distribution names the DVR update archive
+`phoenix-update-2026-12-27-build56.tar.gz`. This is a filename change; the
+verified signed contents and installed DVR version remain build55.

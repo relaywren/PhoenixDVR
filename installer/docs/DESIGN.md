@@ -1,4 +1,34 @@
+# Current clean installer companion
+
+Build56 is the clean installer revision following the owner-confirmed storage
+formatting tests. It retains the build55 DVR runtime and signed update unchanged.
+The payload importer reads its reviewed hash from `src/LearningRelease.cs`, the
+same pin used by the Windows client, and continues to verify every member before
+creating output. Missing, malformed or duplicate pin declarations are rejected.
+
 # Boot and storage design
+
+## Reinstall cleanup and mount transition
+
+Confirmed reinstall cleanup unmounts the XFS `ro,norecovery` inspection mount
+and opens a fresh `rw,noatime` mount after checking the selected drive again.
+It verifies the mounted source/type/mode, checks nested mounts and confirmation
+scope after log recovery, and restores `ro,norecovery` even when deletion fails.
+It never tries a read-write remount of the inspection filesystem. If recovery
+reveals additional Phoenix folders, their removal requires fresh confirmation.
+Mount command failures retain stderr in the repair message. Updating the Windows
+EXE alone does not replace code already loaded in a paused RAM installer; refresh
+the USB payload and boot the setup environment again.
+
+## Installer layout
+
+The owner deferred magnification and requested the previous formatting. The
+build51-classic1 client restores the earlier main/learning window sizes, header
+placement, fixed content widths and default Windows display-scaling behavior.
+Magnified view, font-scaling helpers and the custom update-page width adapter
+are removed. Existing page scrolling remains as before. Functional installer
+changes remain; the signed DVR update is retained byte-for-byte and does not
+need reinstalling for this client-only revision.
 
 ## Unified installer entry and automatic setup
 
@@ -21,6 +51,37 @@ Closing during work requests that cleanup; close again once it has stopped.
 SetupArt displays embedded PNG illustrations from SetupArtData. The direct-cable image remains ConnectionDiagram.
 
 ## Learning connection handoff
+
+### Wi-Fi-only PC through a household router
+
+The Get ready checkbox **My PC does not have ethernet** selects a manual-network
+variant of the embedded engine. Connect steps 3–5 ask for the DVR cable to be
+disconnected, normal power-on and wired/manual configuration using the same
+NetworkSettings formatter as the earlier static-IP screen. TV/remote are required.
+Step 6 reconnects the DVR to the router shared by the PC's connected Wi-Fi.
+Saved DVR Wi-Fi must be disabled; temporarily disconnecting WAN while keeping
+the router running is the fallback when Configure Network is unavailable.
+
+The displayed address plan is kept through BeginEmbedded. It uses an unused
+private subnet and adds a temporary PC alias on Wi-Fi, preserving the PC's normal
+addresses. Both DVR gateway and DNS point at that alias. PC internet sharing or
+network bridging must be off. DHCP construction is explicitly refused for Wi-Fi;
+the one-client DHCP implementation and broadcast rules remain direct-cable only.
+Firewall/listener peer restrictions remain in effect. Router-mode probing also
+requires a current-session bootstrap attempted report before stock verification.
+
+The existing token/CID-paired 169.254 /30 RAM handoff and saved adapter ID/MAC
+reconnect checks remain unchanged. EthernetAdapter and TemporaryIPv4 already
+support wireless interfaces for the legacy router path. This requires the access
+point to bridge private-subnet and link-local traffic between its wired and Wi-Fi
+clients; guest/client isolation is unsuitable. No household DHCP or router setting
+is changed by Setup. Closing removes owned aliases and rules. Stock manual network
+settings remain on an abandoned installation and need restoring by the user.
+Acceptance still requires Configure Network/save with the cable unplugged, real
+Wi-Fi alias activation, cold stock connection, RAM reboot, interrupted-install
+reconnect and completion through a physical router. Host/UI checks do not establish
+that hardware acceptance. That historical variant retained its build50 payload;
+the current companion is identified by `src/LearningRelease.cs`.
 
 The current default test flow adds a one-client DHCP service on UDP 67. It offers
 the selected plan's DVR address with the PC as router and DNS. The original manual
@@ -85,7 +146,7 @@ network pairing metadata is written and read back privately. A final environment
 check precedes the one reboot request. No eMMC partition is formatted or used to
 stage payloads. The authenticated RAM bridge, retry, storage and configuration
 code is unchanged. The reviewed companion payload is pinned by SHA-256; its setup-display scripts
-include the terminal fixes and the accepted build50 DVR application code.
+include the terminal fixes and tested build55 DVR application code.
 
 Cancellation before reboot leaves stock running with the reviewed USB route
 selected. Cancellation after reboot stops PC monitoring and preserves the saved
@@ -140,10 +201,11 @@ unchanged.
 - Use the prepared first FAT32 USB partition for BOLT entry scripts. Run the
   initial Linux environment from RAM. Preserve the original kernel/root selectors
   and verify normal RUNLEVEL before enabling the Phoenix USB boot route.
-- Review the selected SATA or external USB storage read-only. Refuse an existing
-  installation. Storage must have a compatible XFS first partition prepared
-  separately; Setup never partitions or formats it. Installing into an existing
-  XFS volume retains unrelated files. New installation requires configuration approval.
+- Review the selected SATA or external USB storage read-only. Existing Phoenix
+  folders require an explicit reinstall choice and a separate deletion warning.
+  Only the approved Phoenix root folders are removed; unrelated files remain.
+  Optional isolated formatting tools permit a separately confirmed disk erase.
+  New installation requires configuration approval.
 - Keep TV preferences and recordings on the HDD independently of core upgrades.
 - Provide UART terminal handoff and direct Ethernet factory-terminal access.
   Exiting factory mode changes RUNLEVEL only and verifies both environment copies.
@@ -199,13 +261,14 @@ ambiguous adapters are refused. Rebooting loses RAM checkpoints; reconnecting to
 a fresh temporary Alpine boot repeats validation using the retained USB network
 metadata and saved PC session.
 
-Storage-review failures (including an erase refusal for missing serial/WWID)
+Storage-review failures
 return the PC to **Ready to install** while retaining the same RAM installer,
 paired connection, firmware review and harvested dependencies. Clicking
 **Install Phoenix** acknowledges a nonce-bound checkpoint and performs fresh USB,
 disk and filesystem checks. It does not boot Linux again. A read-only mount from
 the previous review is released before scanning, even if that disk was detached
-and prepared elsewhere. Drives needing formatting must be prepared separately.
+and prepared elsewhere. Formatting is offered only when the reviewed isolated
+tools bundle is present and the selected drive passes the kernel identity checks.
 Cancelling a storage/configuration dialog returns to Ready.
 
 Unexpected errors after installation writes keep the session paused for recovery;
@@ -231,22 +294,27 @@ port and the external HDD to the other USB port; retain both for normal boot.
 BOLT still requires the boot stick at its existing `usbdisk0` route, so port and
 controller enumeration require hardware acceptance.
 
-Eligible disks have at least 64 GiB and 512-byte logical sectors. A first XFS
+Eligible disks have at least 250 GB and 512-byte logical sectors. A first XFS
 partition can be used without erasing unrelated files. A blank/replacement drive
-must be prepared separately: an aligned GPT first partition with legacy XFS v4
+needs an aligned GPT first partition with legacy XFS v4
 compatible with the DVR's Linux 4.1 kernel. Modern XFS defaults may enable
 unsupported features; NTFS, exFAT and FAT32 storage partitions are unsuitable.
-The disk-selection dialog shows blank disks but enables installation only for
-an offered XFS disk. It has no erase controls. Both the PC protocol and RAM
-backend reject every initialize/erase request, even with an old exact approval.
-No formatter bundle is shipped or executed by the installer.
+The disk-selection dialog can offer initialization when the reviewed tools
+bundle is present. It requires the exact phrase `ERASE /dev/sdX` for the selected
+device, a separate warning and a fresh request ID. A serial or WWID is optional;
+available identifiers, sysfs path/inode, major/minor, capacity and optional disk
+generation are rechecked. The opened block device identity and size are checked
+before GPT writes. RAM guards reject the installer USB, eMMC and active devices.
+Formatting creates GPT and legacy XFS v4 using an isolated tools loader.
 
 Selection is bound to a fresh request ID. The installer excludes its own USB
-parent disk, mounted disks/partitions, swap and active device holders. It rechecks
+parent disk, eMMC, writable mounts, swap and active device holders. It rechecks
 the transport, model, available serial/WWID, geometry and block identity before
-using the drive. A prepared drive does not require a serial solely for erase
-approval, since erasing is no longer supported. UUID and installation identity
-checks remain. Stock firmware slots and eMMC remain protected.
+using the drive. Read-only mounts are listed and require a separate unmount
+checkbox before continuing, including formatting. Only the selected drive mounts
+are released, deepest first, after checking the mount snapshot again. System
+mounts are protected; ordinary unmount failure stops the operation without force
+or lazy unmount. UUID and installation identity checks remain. Stock firmware slots and eMMC remain protected.
 
 New installations record the XFS UUID, physical identity and a random installation
 token. Boot searches read-only without journal replay for the matching token;

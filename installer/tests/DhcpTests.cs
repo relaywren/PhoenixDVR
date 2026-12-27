@@ -24,6 +24,9 @@ namespace PhoenixSetup {
   static byte[] Handle(DhcpLease lease,byte[] packet){return lease.Handle(packet,12,68);}
   static byte[] Ack(DhcpLease lease){return Handle(lease,Request(3,Ip(50,"192.168.77.2"),Ip(54,"192.168.77.1")));}
   public static void Run(Action<string,Action> test,Action<bool> assert){
+   test("DHCP service refuses a Wi-Fi adapter before opening sockets",()=>{
+    bool refused=false;try{using(var server=new DhcpServer(new Adapter{Wireless=true},Plan(),s=>{})){} }catch(IOException){refused=true;}assert(refused);
+   });
    test("Only this session bootstrap attempt report enables shell detection",()=>{
     var first=new TcpListener(IPAddress.Loopback,0);var second=new TcpListener(IPAddress.Loopback,0);var third=new TcpListener(IPAddress.Loopback,0);first.Start();second.Start();third.Start();
     int http=((IPEndPoint)first.LocalEndpoint).Port,https=((IPEndPoint)second.LocalEndpoint).Port,dns=((IPEndPoint)third.LocalEndpoint).Port;first.Stop();second.Stop();third.Stop();

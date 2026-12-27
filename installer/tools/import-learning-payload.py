@@ -3,9 +3,19 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import zipfile
 
-PAYLOAD_SHA = 'e9642fbd0e28728cca36445e21ec56ab99c36f89bddef26eb198a34da091d98f'
+
+def reviewed_payload_sha(pin_file=None):
+    pin_file = Path(pin_file) if pin_file is not None else Path(__file__).resolve().parents[1]/'src/LearningRelease.cs'
+    matches = re.findall(r'public\s+const\s+string\s+PayloadSha\s*=\s*"([^"]*)"\s*;', pin_file.read_text(encoding='utf-8'))
+    if len(matches) != 1 or re.fullmatch('[0-9a-f]{64}', matches[0]) is None:
+        raise ValueError('Expected exactly one reviewed payload hash in LearningRelease.cs')
+    return matches[0]
+
+
+PAYLOAD_SHA = reviewed_payload_sha()
 
 def import_payload(archive, output):
     output = Path(output)

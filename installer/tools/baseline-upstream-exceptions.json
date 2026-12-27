@@ -149,6 +149,23 @@
         "Personal/local build path"
       ],
       "origin": "Upstream Alpine package."
+    },
+    {
+      "artifact_suffix": "storage-tools.tar.gz!/sbin/mkfs.xfs",
+      "sha256": "1ccf6211819432a44b514ccd834c8373fffc87f9dd73283a769584e41bbbbe94",
+      "problems": [
+        "ELF section .debug_abbrev",
+        "ELF section .debug_aranges",
+        "ELF section .debug_frame",
+        "ELF section .debug_info",
+        "ELF section .debug_line",
+        "ELF section .debug_line_str",
+        "ELF section .debug_loclists",
+        "ELF section .debug_rnglists",
+        "ELF section .debug_str",
+        "Personal/local build path"
+      ],
+      "origin": "Unmodified signed Alpine xfsprogs 7.0.1-r0 ARMv7 APK; upstream debug metadata and generic buildozer path."
     }
   ]
 }

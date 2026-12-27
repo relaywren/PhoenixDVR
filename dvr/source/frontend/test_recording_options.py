@@ -75,6 +75,7 @@ class RecordingAPI(FakeAPI):
 
 class RecordingOptionsTests(unittest.TestCase):
     def setUp(self):
+        test_frontend.isolate_viewing(self)
         self.api = RecordingAPI()
         self.menu = Menu(self.api, PROFILE)
         p = patch.object(test_frontend.controller, 'when', lambda t: str(t))

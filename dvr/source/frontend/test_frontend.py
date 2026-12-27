@@ -1,4 +1,5 @@
 import time
+import tempfile
 import unittest
 from unittest.mock import patch
 import importlib.util
@@ -15,6 +16,19 @@ from frontend import Menu, ascii_text, identifier, API
 
 CHANNEL='a'*32
 RECORDING='b'*32
+
+
+def isolate_viewing(test):
+    """Give each test fresh defaults without reading or writing DVR settings."""
+    temporary = tempfile.TemporaryDirectory()
+    test.addCleanup(temporary.cleanup)
+    settings_path = Path(temporary.name)/'viewing.json'
+    original = controller.ViewingSettings
+    patched = patch.object(controller, 'ViewingSettings',
+                           lambda path=None: original(settings_path if path is None else path))
+    patched.start()
+    test.addCleanup(patched.stop)
+    return settings_path
 
 class FakeAPI:
     def __init__(self):
@@ -42,7 +56,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(menu.items[-1], ('Settings', 'settings'))
         menu.selection = len(menu.items)-1
         menu.command('OK')
-        self.assertEqual(menu.items, [("Device info", "device-info"), ("EPG settings", "epg-settings"), ("Network configuration", "network"), ("Restart", "restart"), ("Power off", "power-off"), ("Resume last channel on reboot: Off", "resume-channel"), ("Check for Updates", "updates"), ("Live TV Timeshift Options", "timeshift-options"), ("Scheduled Recording Options", "recording-options"), ("HDMI Audio", "hdmi-audio")])
+        self.assertEqual(menu.items, [("Device info", "device-info"), ("EPG settings", "epg-settings"), ("Network configuration", "network"), ("Restart", "restart"), ("Power off", "power-off"), ("Channel Configuration", "channel-config"), ("Check for Updates", "updates"), ("Live TV", "timeshift-options"), ("Remote Control", "remote-control"), ("Scheduled Recording Options", "recording-options"), ("HDMI Audio", "hdmi-audio")])
         with patch.object(controller, 'device_info', return_value=[('Phoenix version: test', None), ('IP address: 192.0.2.8', None)]):
             menu.command('OK')
         self.assertEqual(menu.page, 'device-info')
@@ -61,6 +75,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(controller.device_info(), [('Phoenix version: Unknown', None), ('IP address: Not connected', None)])
 
     def setUp(self):
+        isolate_viewing(self)
         # Model tests isolate formatting; on-device --check validates tzdata too.
         self.clock=patch('frontend.when',lambda t:'MON 10 12:00')
         self.clock.start();self.addCleanup(self.clock.stop)

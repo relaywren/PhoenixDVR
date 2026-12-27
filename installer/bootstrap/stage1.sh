@@ -35,6 +35,10 @@ fi
 "$BB" mkdir -p "$ROOT"
 "$BB" mount -t tmpfs -o size=512m,mode=0755 tmpfs "$ROOT" || fail tmpfs
 (cd "$ROOT" && "$BB" tar -xzf "$USB/phoenix/base-rootfs.tar.gz") || fail rootfs
+if [ -f "$USB/phoenix/storage-tools.tar.gz" ]; then
+ "$BB" mkdir -p "$ROOT/opt/phoenix-storage-tools" || fail storage-tools-directory
+ (cd "$ROOT/opt/phoenix-storage-tools" && "$BB" tar -xzf "$USB/phoenix/storage-tools.tar.gz") || fail storage-tools
+fi
 "$BB" mkdir -p "$ROOT/var/lib/phoenix/initramfs" "$ROOT/mnt/phoenix-usb" "$ROOT/proc" "$ROOT/sys" "$ROOT/dev/pts"
 for dir in lib usr/lib home/hybroad/lib home/hybroad/share; do
  [ -d "/$dir" ] || continue

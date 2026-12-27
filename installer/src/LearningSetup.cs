@@ -24,7 +24,7 @@ namespace PhoenixSetup {
   readonly PictureBox connectionDiagram=new PictureBox{Name="connectionDiagram",Image=ConnectionDiagram.Create(),SizeMode=PictureBoxSizeMode.Zoom,Width=840,Height=260,BackColor=Theme.Bg,TabStop=false,AccessibleName="DVR and PC rear Ethernet ports connected directly by a blue cable. No router."};
   readonly FlowLayoutPanel content=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoScroll=true,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(28)};
   readonly Panel logPanel=new Panel{Dock=DockStyle.Bottom,Height=190,Visible=false};readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=1500};
-  Learning.AddressPlan plan;Learning.TemporaryAddress pcAddress;Learning.Firewall firewall;Learning.TestServer server;Learning.DhcpServer dhcp;string latestDhcp="";
+  Learning.AddressPlan plan;Learning.TemporaryAddress pcAddress;Learning.Firewall firewall;Learning.TestServer server;Learning.DhcpServer dhcp;string latestDhcp="";bool routerNetwork;
   EthernetInstallLink link;DeviceReview review;RecoveryAccess recovery;CancellationTokenSource cancel;int page;string latestBrowser="";
   public LearningSetupForm(bool preview=false,bool manualNetwork=false){
    this.preview=preview;this.manualNetwork=manualNetwork;Text="Phoenix Setup";Size=new Size(1080,820);MinimumSize=new Size(960,760);StartPosition=FormStartPosition.CenterScreen;Font=new Font("Segoe UI",10);BackColor=Theme.Bg;ForeColor=Theme.Fg;
@@ -72,7 +72,7 @@ namespace PhoenixSetup {
    if(!existing&&MessageBox.Show(this,"Erase everything on "+disk+" and prepare Phoenix?","Prepare USB stick",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
    await Run(async token=>{await Task.Run(()=>{LearningRelease.RequireReviewedPayload(payload);if(existing){disk.Guard();LearningRelease.RequireReviewedPayload(disk.Drive+":\\");}else Usb.Prepare(disk,payload,true,token,Status);});SetPage(1);RefreshPorts();Status("USB ready. Safely eject it from the PC; leave it out of the DVR.");});
   }
-  static string NetworkSettings(string address,string mask,string pc){
+  internal static string NetworkSettings(string address,string mask,string pc){
    string[] labels={"Connection type:","IP Version:","Mode:","IP address:","Netmask:","Gateway IP:","DNS Server 1:","DNS Server 2:"};
    string[] values={"Ethernet (wired)","IPv4","Manual",address,mask,pc,pc,"0.0.0.0"};
    var rows=new string[labels.Length];for(int i=0;i<rows.Length;i++)rows[i]=labels[i].PadRight(18)+values[i];
@@ -82,6 +82,8 @@ namespace PhoenixSetup {
   static string PageHtml(){using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("PhoenixSetup.LearningPage"))using(var r=new StreamReader(s))return r.ReadToEnd();}
   async Task StartDiscovery(){
    var a=ports.SelectedItem as Learning.Adapter;if(a==null)return;
+   if(a.Wireless&&!manualNetwork)throw new IOException("DHCP setup requires a direct Ethernet connection.");
+   routerNetwork=a.Wireless;
    latestDhcp=latestBrowser="";
    bool started=false;await Run(async token=>{await Task.Run(()=>{LearningRelease.RequireReviewedPayload(payload);token.ThrowIfCancellationRequested();pcAddress=new Learning.TemporaryAddress(a,plan,Log);token.ThrowIfCancellationRequested();firewall=new Learning.Firewall(a,plan,Application.ExecutablePath,Log,!manualNetwork);server=new Learning.TestServer(plan,"direct",PageHtml(),Log);server.Start();token.ThrowIfCancellationRequested();if(!manualNetwork){dhcp=new Learning.DhcpServer(a,plan,Log);dhcp.Start();}token.ThrowIfCancellationRequested();});started=true;action.Text="Waiting for your DVRâ€¦";Status(manualNetwork?"Enter the displayed network settings on the DVR and restart it normally. Leave USB out. Waiting for the direct terminalâ€¦":"Automatic network setup is ready. Keep the DVR on Automatic / DHCP; restart it normally if needed. Leave USB out. Waiting for your DVRâ€¦");});
    if(!started){busy=true;State();try{await Task.Run((Action)StopDiscovery);}finally{busy=false;State();}}
@@ -91,6 +93,7 @@ namespace PhoenixSetup {
    probing=true;State();EthernetInstallLink candidate=null;Exception embeddedError=null;
    try{
     cancel=new CancellationTokenSource();var adapter=SelectedAdapter();var automatic=dhcp;
+    if(routerNetwork&&(server==null||!server.ShellAttempted))return;
     if(!manualNetwork){
      var active=server;if(automatic==null||active==null||!active.ShellAttempted)return;
      if(!automatic.HasConnection)await Task.Run(()=>automatic.ObserveConnectedPeer());
@@ -126,7 +129,7 @@ namespace PhoenixSetup {
     Status(message+" Recovery is available; this installer process will not be restarted.");
     using(cancel.Token.Register(()=>{})){while(!cancel.IsCancellationRequested)Thread.Sleep(100);}return false;
    }
-   Ui(()=>{using(var d=new RepairDialog(message))result=d.ShowDialog(this)==DialogResult.Retry;});return result;
+   Ui(()=>{using(var d=new RepairDialog(message,evt.ContainsKey("can_remove_existing")&&Convert.ToBoolean(evt["can_remove_existing"]))){var choice=d.ShowDialog(this);result=choice==DialogResult.Retry||choice==DialogResult.Yes;if(choice==DialogResult.Yes)evt["remove_existing"]=true;}});return result;
   }
   async Task Install(){await Run(InstallCore);}
   async Task InstallCore(CancellationToken token){SetPage(4);link.SetCancellation(token);await Task.Run(()=>link.ContinueStockInstall(payload,evt=>Configuration(evt,token),HandleEvent,()=>RecoveryKey(token),Retry));link.Dispose();link=null;await Task.Run((Action)StopDiscovery);SetPage(5);Status("Installation complete.");if(embedded&&EmbeddedCompleted!=null)EmbeddedCompleted();}

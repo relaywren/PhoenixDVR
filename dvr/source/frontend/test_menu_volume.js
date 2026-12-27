@@ -71,3 +71,51 @@ state.playing.player.vol = -1;
 poll();
 assert.equal(element('vol').className, ''); // Passthrough suppresses an existing DVR volume indicator.
 console.log('Live, overlay and buffered volume feedback, fade and playback isolation passed.');
+
+// A three-day capture retains only the final four hours. Scrubbing uses that
+// window's coordinates rather than the capture's absolute clock.
+state.playing.buffer = 72 * 3600;
+state.playing.buffer_from = 68 * 3600;
+state.playing.player = { pos: 71 * 3600000, state: 2, rate: 0,
+    scrub: 70 * 3600000, vol: -1, mute: 0, vtick: 0 };
+poll();
+assert.equal(element('osdEnd').textContent, '4:00:00 buffered');
+assert.equal(element('osdScrub').textContent, '◀ 2:00:00');
+assert.equal(element('osdTarget').style.left, '576px');
+state.playing.player.scrub = 3600000; // Target already reclaimed while paused.
+poll();
+assert.equal(element('osdTarget').style.left, '0px');
+assert.match(element('osdScrub').textContent, /0:00$/);
+console.log('Multi-day timeshift scrub labels and retained-window bounds passed.');
+
+state.playing.live = true;
+state.playing.now = { title: 'Programme title', description: 'The actual programme synopsis.' };
+state.playing.info_mode = 1;
+state.playing.subtitles = true;
+state.playing.subtitle_text = 'Mixed case captions.\nA natural line break.';
+poll();
+assert.equal(element('osdTitle').textContent, 'Programme title');
+assert.equal(element('infoPanel').textContent, 'The actual programme synopsis.');
+assert.equal(element('infoPanel').style.display, 'block');
+assert.deepEqual(element('subtitleText').children.filter(c => c.className === 'captionLine')
+    .map(c => c.textContent), ['Mixed case captions.', 'A natural line break.']);
+state.playing.now.description = 'Programme title';
+poll();
+assert.equal(element('infoPanel').style.display, 'none');
+state.playing.now.description = '';
+poll();
+assert.equal(element('infoPanel').textContent, '');
+assert.equal(element('infoPanel').style.display, 'none');
+assert.equal(element('osdTitle').textContent, 'Programme title');
+state.playing.info_mode = 2;
+state.playing.diagnostics = { frequency: 'Test frequency' };
+poll();
+assert.equal(element('infoPanel').style.display, 'block');
+assert.match(element('infoPanel').textContent, /Channel diagnostics\nFrequency: Test frequency/);
+state.playing.subtitle_text = '<em>Literal caption text</em>';
+poll();
+assert.equal(element('subtitleText').children[0].textContent, '<em>Literal caption text</em>');
+state.playing.subtitles = false;
+poll();
+assert.equal(element('subtitleText').children.length, 0);
+console.log('Caption casing/line breaks and description-only Info panel passed.');

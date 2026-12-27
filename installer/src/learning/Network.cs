@@ -12,14 +12,16 @@ using System.Threading;
 
 namespace PhoenixSetup.Learning {
  public sealed class Adapter {
-  public string Id,Name; public int Index;public byte[] Mac;
+  public string Id,Name; public int Index;public byte[] Mac;public bool Wireless;
   public override string ToString(){return Name;}
-  public static List<Adapter> List(){
+  public static List<Adapter> List(bool includeWireless=false){
    var result=new List<Adapter>();
    foreach(var n in NetworkInterface.GetAllNetworkInterfaces()){
     string d=n.Description.ToLowerInvariant();
-    if(n.NetworkInterfaceType!=NetworkInterfaceType.Ethernet||n.GetPhysicalAddress().GetAddressBytes().Length!=6||new[]{"virtual","hyper-v","vpn","tap-","wintun","wireguard","loopback"}.Any(d.Contains))continue;
-    var v=n.GetIPProperties().GetIPv4Properties();if(v!=null)result.Add(new Adapter{Id=n.Id,Name=n.Name,Index=v.Index,Mac=n.GetPhysicalAddress().GetAddressBytes()});
+    bool wireless=n.NetworkInterfaceType==NetworkInterfaceType.Wireless80211;
+    if((n.NetworkInterfaceType!=NetworkInterfaceType.Ethernet&&!(includeWireless&&wireless))||n.GetPhysicalAddress().GetAddressBytes().Length!=6||new[]{"virtual","hyper-v","vpn","tap-","wintun","wireguard","loopback"}.Any(d.Contains))continue;
+    if(wireless&&n.OperationalStatus!=OperationalStatus.Up)continue;
+    var v=n.GetIPProperties().GetIPv4Properties();if(v!=null)result.Add(new Adapter{Id=n.Id,Name=n.Name,Index=v.Index,Mac=n.GetPhysicalAddress().GetAddressBytes(),Wireless=wireless});
    }return result;
   }
  }
@@ -47,7 +49,7 @@ namespace PhoenixSetup.Learning {
   uint context;bool owned;readonly Action<string> log;
   public TemporaryAddress(Adapter adapter,AddressPlan plan,Action<string> log){
    this.log=log;
-   var current=Adapter.List().Find(a=>a.Id==adapter.Id&&a.Index==adapter.Index);if(current==null)throw new IOException("The selected Ethernet adapter changed. Refresh the list.");
+   var current=Adapter.List(adapter.Wireless).Find(a=>a.Id==adapter.Id&&a.Index==adapter.Index&&a.Wireless==adapter.Wireless);if(current==null)throw new IOException("The selected network adapter changed. Refresh the list.");
    if(AddressPlan.Conflicts(plan.Pc))throw new IOException("The test subnet is now in use. Refresh the network settings before starting.");
    uint instance;uint code=AddIPAddress(BitConverter.ToUInt32(plan.Pc.GetAddressBytes(),0),BitConverter.ToUInt32(IPAddress.Parse(plan.Mask).GetAddressBytes(),0),(uint)adapter.Index,out context,out instance);
    if(code!=0)throw new Win32Exception((int)code,"Could not add temporary PC address");owned=true;

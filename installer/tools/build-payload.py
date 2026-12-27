@@ -11,6 +11,22 @@ def sha(p):
 def installer_template():
  return 'boot flash0.kernel0 \'HYBROAD_7252 flash0.kernel0 root=0 rw runlevel=1 vmalloc=380m bmem=768m@1279m bmem=970m@2099m HYBROAD_SECURE_BOOT loglevel=4 rdinit=/bin/bash -- -c "shopt -s execfail; /bin/busybox sleep 8; /bin/busybox mount -t devtmpfs devtmpfs /dev; /bin/busybox mkdir -p /mnt/phoenix-usb; /bin/busybox mount -t vfat -o ro /dev/sdb1 /mnt/phoenix-usb || /bin/busybox mount -t vfat -o ro /dev/sda1 /mnt/phoenix-usb || exec /bin/bash -i; /bin/busybox cp /mnt/phoenix-usb/phoenix/stage1.sh /phoenix-stage1 && /bin/busybox cmp /mnt/phoenix-usb/phoenix/stage1.sh /phoenix-stage1 && exec /bin/bash /phoenix-stage1; exec /bin/bash -i"\'\n'
 
+def copy_storage_tools(output):
+ source=ROOT/'inputs/storage-tools.tar.gz'
+ if not source.is_file():return False
+ expected='84944e763d10da765d3e6f813b850ac51ae71e5263e3b0c4af1ff0c4ea3242bd'
+ if sha(source)!=expected:raise ValueError('Storage-tools archive differs from the reviewed signed-APK build')
+ with tarfile.open(source) as archive:
+  members=archive.getmembers()
+  if any(not m.isfile() or m.name.startswith('/') or '..' in Path(m.name).parts for m in members):raise ValueError('Invalid storage-tools member')
+  receipt=json.load(archive.extractfile('BUILD.json'))
+  if not receipt.get('apk_signature_verification') or not receipt.get('native_regular_file_smoke_test'):raise ValueError('Unverified XFS tool build')
+  for name,digest in receipt['files'].items():
+   if hashlib.sha256(archive.extractfile(name).read()).hexdigest()!=digest:raise ValueError('Storage-tool member hash differs')
+ shutil.copyfile(source,Path(output)/'phoenix/storage-tools.tar.gz')
+ return True
+
+
 def build(package,output,minimal=True):
  package=Path(package);output=Path(output)
  expected=Path(str(package)+'.sha256').read_text().split()[0]
@@ -25,6 +41,7 @@ def build(package,output,minimal=True):
   if hashlib.sha256(base).hexdigest()!=manifest['rootfs_sha256']:raise ValueError('Base root checksum mismatch')
   boot=source.extractfile(root+'/project/source/boot/hdd/boot.txt').read()
  output.mkdir(parents=True);p=output/'phoenix';p.mkdir()
+ copy_storage_tools(output)
  if minimal:
   spec=importlib.util.spec_from_file_location('minimal_package',ROOT/'tools/minimal-package.py');mini=importlib.util.module_from_spec(spec);spec.loader.exec_module(mini)
   mini.create(package,p/'clean-boot-package.tar.gz',p/'base-rootfs.tar.gz')

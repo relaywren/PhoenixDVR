@@ -36,10 +36,10 @@ namespace PhoenixSetup {
 #elif LEGACY_SETUP
   public const string App="build44-legacy";
 #else
-  public const string App="build50";
+  public const string App="build56";
 #endif
   public const bool UnifiedDefault=true;
-  public const string Phoenix="2026.12.19-build50";
+  public const string Phoenix="2026.12.27-build55";
  }
  public static class TimeZones {
   // Windows time zone ids mapped to the IANA names the box uses. Unknown zones fall back to Sydney.
@@ -133,22 +133,30 @@ namespace PhoenixSetup {
   public StorageDialog(Dictionary<string,object> evt){
    Text="Choose Phoenix storage";Size=new Size(820,430);StartPosition=FormStartPosition.CenterParent;Font=new Font("Segoe UI",10);MinimizeBox=false;MaximizeBox=false;
    var panel=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(20)};Controls.Add(panel);
-   panel.Controls.Add(new Label{Text="Which drive should we install Phoenix?\n\nAn external drive can be plugged into the second USB port, or we can use the internal drive.\nAn external drive must be pre-formatted with XFS (Linux 4.1 compatible) - See our github page for details.",AutoSize=true,MaximumSize=new Size(750,0)});
+   panel.Controls.Add(new Label{Text="Which drive should we install Phoenix on?\n\nDrives of at least 250 GB are listed. The setup USB and eMMC are excluded. Select an existing XFS drive, or choose to erase and format it below.",AutoSize=true,MaximumSize=new Size(750,0)});
    var disks=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=750};foreach(var d in StorageProtocol.Disks(evt))disks.Items.Add(d);panel.Controls.Add(disks);
+   bool canFormat=evt.ContainsKey("can_initialize")&&Convert.ToBoolean(evt["can_initialize"]);
+   var format=new CheckBox{Text="Erase this entire drive and create Phoenix storage (all data will be lost)",AutoSize=true,Visible=canFormat};panel.Controls.Add(format);
+   var unmount=new CheckBox{Text="Unmount this drive's read-only partitions before continuing",AutoSize=true,Visible=false};panel.Controls.Add(unmount);
+   var confirm=new TextBox{Width=500,AccessibleName="Type ERASE followed by the selected drive name"};panel.Controls.Add(confirm);confirm.Visible=false;
+   var formatHint=new Label{AutoSize=true,MaximumSize=new Size(750,0),Visible=false};panel.Controls.Add(formatHint);
    var buttons=new FlowLayoutPanel{AutoSize=true,Margin=new Padding(3,16,3,3)};var go=new Button{Text="Install",AutoSize=true};var stop=new Button{Text="Cancel",DialogResult=DialogResult.Cancel,AutoSize=true};buttons.Controls.Add(go);buttons.Controls.Add(stop);panel.Controls.Add(buttons);CancelButton=stop;
-   go.Enabled=false;disks.SelectedIndexChanged+=(s,e)=>{var d=disks.SelectedItem as StorageDisk;go.Enabled=d!=null&&d.xfs;};
+   Action refresh=()=>{var d=disks.SelectedItem as StorageDisk;bool usable=d!=null&&d.eligible;format.Enabled=canFormat&&usable;unmount.Visible=d!=null&&d.requires_unmount;confirm.Visible=format.Checked;formatHint.Visible=format.Checked||d!=null&&(!d.eligible||d.requires_unmount);formatHint.Text=d==null?"Select a drive":!d.eligible?d.reason:d.requires_unmount&&!unmount.Checked?"Read-only mounts: "+String.Join(", ",d.mountpoints??new string[0]):"To confirm erasing all data, type ERASE "+d.device;go.Enabled=usable&&(!d.requires_unmount||unmount.Checked)&&(format.Checked?canFormat&&confirm.Text=="ERASE "+d.device:d.xfs);};
+   go.Enabled=false;disks.SelectedIndexChanged+=(s,e)=>{format.Checked=false;unmount.Checked=false;confirm.Clear();refresh();};format.CheckedChanged+=(s,e)=>{refresh();var d=disks.SelectedItem as StorageDisk;if(format.Checked&&d!=null)confirm.AccessibleDescription="Type ERASE "+d.device;};confirm.TextChanged+=(s,e)=>refresh();unmount.CheckedChanged+=(s,e)=>refresh();
    for(int i=0;i<disks.Items.Count;i++)if(((StorageDisk)disks.Items[i]).transport=="sata"){disks.SelectedIndex=i;break;}
-   go.Click+=(s,e)=>{try{var d=disks.SelectedItem as StorageDisk;if(d==null)throw new IOException("Select a drive first");Result=StorageProtocol.Reply(evt,d.device);DialogResult=DialogResult.OK;Close();}catch(Exception error){MessageBox.Show(this,error.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Information);}};
+   go.Click+=(s,e)=>{try{var d=disks.SelectedItem as StorageDisk;if(d==null)throw new IOException("Select a drive first");if(format.Checked&&MessageBox.Show(this,"Erase all data on "+d.model+" ("+d.device+")?",Text,MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;Result=StorageProtocol.Reply(evt,d.device,format.Checked,confirm.Text,unmount.Checked);DialogResult=DialogResult.OK;Close();}catch(Exception error){MessageBox.Show(this,error.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Information);}};
    Theme.Apply(this);
   }
  }
  public sealed class RepairDialog:Form {
-  public RepairDialog(string message){
+  public RepairDialog(string message,bool canRemove=false){
    Text="Setup needs your help";Size=new Size(760,540);StartPosition=FormStartPosition.CenterParent;Font=new Font("Segoe UI",10);MinimizeBox=false;MaximizeBox=false;BackColor=Theme.Bg;ForeColor=Theme.Fg;
-   var head=new Label{Text="Setup has paused. Nothing has been lost.\nFix the problem below, then press Try again. Keep the DVR switched on.",Dock=DockStyle.Top,AutoSize=false,Height=58,Font=new Font("Segoe UI Semibold",11)};
+   var head=new Label{Text="Setup has paused. Review the details below and choose how to continue.\nKeep the DVR switched on.",Dock=DockStyle.Top,AutoSize=false,Height=58,Font=new Font("Segoe UI Semibold",11)};
    var text=new TextBox{Text=message+"\r\n\r\nCancel setup stops this attempt.",ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill};
    var buttons=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=54,FlowDirection=FlowDirection.RightToLeft,Padding=new Padding(6)};
-   var retry=new Button{Text="Try again",DialogResult=DialogResult.Retry,AutoSize=true,Tag=Theme.Primary};var cancel=new Button{Text="Cancel setup",DialogResult=DialogResult.Cancel,AutoSize=true};buttons.Controls.Add(retry);buttons.Controls.Add(cancel);Controls.Add(text);Controls.Add(head);Controls.Add(buttons);Padding=new Padding(16);AcceptButton=retry;CancelButton=cancel;
+   var retry=new Button{Text="Try again",DialogResult=DialogResult.Retry,AutoSize=true,Tag=Theme.Primary};var cancel=new Button{Text="Cancel setup",DialogResult=DialogResult.Cancel,AutoSize=true};buttons.Controls.Add(retry);
+   if(canRemove){var remove=new Button{Text="Remove existing folders and re-install",AutoSize=true};remove.Click+=(s,e)=>{if(MessageBox.Show(this,"Remove the listed Phoenix folders, including their recordings and settings? Other HDD folders will be kept.","Confirm re-install",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes){DialogResult=DialogResult.Yes;Close();}};buttons.Controls.Add(remove);}
+   buttons.Controls.Add(cancel);Controls.Add(text);Controls.Add(head);Controls.Add(buttons);Padding=new Padding(16);AcceptButton=retry;CancelButton=cancel;
    Theme.Apply(this);
   }
  }
@@ -294,7 +302,9 @@ namespace PhoenixSetup {
    Add(pReady,Heading("Before you start, grab these"));
    Add(pReady,Lead("You'll need them in the next few minutes. Setup takes about 30 minutes."));
    Add(pReady,IllustratedItem("usb","A USB stick, up to 64 GB","It stays in the DVR afterwards. Everything on it will be erased. The recordings disk inside the DVR is kept."));
-   Add(pReady,IllustratedItem("cable","A network cable","To plug the DVR straight into this computer for a little while."));
+   networkRequirement=IllustratedItem("cable","A network cable","To plug the DVR straight into this computer for a little while.");Add(pReady,networkRequirement);
+   Add(pReady,noEthernet);
+   noEthernet.CheckedChanged+=(s,e)=>{if(pConnect!=null)SetInstallMethod(legacyInstall);};
    remoteRequirement=Item(3,"The DVR's remote","You'll press a few buttons to put the DVR into setup mode.");Add(pReady,remoteRequirement);
    var legacy=new Button{Text="Use Legacy Installer",AutoSize=true};legacy.Click+=(s,e)=>{SetInstallMethod(true);Go(pReady);};Add(pReady,legacy);legacySwitch=legacy;
   }
@@ -314,12 +324,15 @@ namespace PhoenixSetup {
   void BuildConnect(){
    pConnect=Page("Set up a new DVR","About 30 minutes",2);pages[pConnect].Back=pUsb;pages[pConnect].Next=pFind;pages[pConnect].NextLabel="Next";
    Add(pConnect,Heading("Connect the DVR"));
-   
-   Add(pConnect,Item(1,"Turn the DVR off at the wall","If you have a TV or monitor nearby, connect the HDMI, you can leave the aerial out for now."));
+
+   connectPowerOff=Item(1,"Turn the DVR off at the wall","If you have a TV or monitor nearby, connect the HDMI, you can leave the aerial out for now.");Add(pConnect,connectPowerOff);
    Add(pConnect,Item(2,"Leave the Phoenix USB stick out of the DVR","Remove it if it is already plugged in. We'll ask you to insert it after the DVR has been found, so it can enter setup mode first."));
    cableInstruction=Item(3,"Plug the network cable from the DVR into this computer","Connect it directly to this computer's Ethernet port, as shown below.");Add(pConnect,cableInstruction);
    legacyPower=Item(4,"Turn the DVR back on","Wait until the TV shows the DVR's normal welcome screen, then press Next.");Add(pConnect,legacyPower);
    connectArt=new PictureBox{Image=ConnectionDiagram.Create(),SizeMode=PictureBoxSizeMode.Zoom,Width=780,Height=120,TabStop=false,AccessibleName="Connect the DVR directly to the PC with Ethernet. No router."};Add(pConnect,connectArt);
+   wifiSettingsStep=Item(5,"Access the DVR's network settings, and configure it as follows","If the DVR connects using saved Wi-Fi settings, disconnect that Wi-Fi connection first. Select wired Ethernet and Manual IPv4.");Add(pConnect,wifiSettingsStep);
+   Add(pConnect,wifiSettings);
+   wifiReconnect=Item(6,"Connect the DVR to your router","Save these settings, then connect the DVR by Ethernet to the router this PC's Wi-Fi uses. Use the main network, with client isolation off. Press I'm Ready; restart the DVR normally if it does not connect. Leave the USB stick out.");Add(pConnect,wifiReconnect);
    foreach(Control row in pConnect.Controls)if(row is TableLayoutPanel){row.Padding=new Padding(10,4,14,4);row.Margin=new Padding(3,3,3,3);}
   }
   void BuildFind(){
@@ -419,6 +432,7 @@ namespace PhoenixSetup {
    var info=pages[page];header.Title.Text=info.Title;header.Subtitle.Text=info.Subtitle;stepBar.Visible=info.Step>=0;stepBar.Set(legacyInstall?SetupSteps:new[]{"Get ready","USB stick","Connect","Install","Done"},legacyInstall?info.Step:(page==pAuto?3:page==pDone?4:Math.Min(info.Step,3)));
    if(page==pDone)doneSteps.Visible=!finalCapture;
    if(page==pUsb&&!busy)RefreshDisks();
+   if(page==pConnect&&!busy)UpdateWifiSettings();
    UpdateNav();
   }
   void UpdateNav(){
@@ -508,7 +522,7 @@ namespace PhoenixSetup {
    }
    string code=Convert.ToString(evt["code"]);
    if(code=="ready-to-install"||code=="installer-paused")return WaitAtReady(evt,message);
-   UI(()=>{using(var dialog=new RepairDialog(message))retry=dialog.ShowDialog(this)==DialogResult.Retry;});
+   UI(()=>{using(var dialog=new RepairDialog(message,evt.ContainsKey("can_remove_existing")&&Convert.ToBoolean(evt["can_remove_existing"]))){var result=dialog.ShowDialog(this);retry=result==DialogResult.Retry||result==DialogResult.Yes;if(result==DialogResult.Yes)evt["remove_existing"]=true;}});
    return retry;
   }
   void ShowExistingAccess(ExistingInstallationException error){
@@ -526,6 +540,7 @@ namespace PhoenixSetup {
   public void PreviewExistingAccess(){ShowExistingAccess(new ExistingInstallationException("Demo existing installation"){Access=new RecoveryAccess{ready=true,address="169.254.3.1",port=22,host_fingerprint="SHA256:DEMO"}});}
   public void PreviewAdvanced(bool value){advView.Checked=value;ApplyView();}
   public bool Preview(string name){
+   if(name=="wifi-ready"||name=="wifi-connect"||name=="wifi-settings"){noEthernet.Checked=true;Go(name=="wifi-ready"?pReady:pConnect);if(name=="wifi-settings"){Application.DoEvents();pConnect.ScrollControlIntoView(wifiReconnect);}return true;}
    switch(name){
     case "legacy-ready":SetInstallMethod(true);Go(pReady);return true;case "automatic":ShowAutomaticPreview();return true;case "home":Go(pHome);return true;case "ready":Go(pReady);return true;case "usb":Go(pUsb);return true;case "connect":Go(pConnect);return true;
     case "ethernet":case "find":SetInstallMethod(true);Go(pFind);return true;case "uart":advView.Checked=true;ApplyView();advanced.Checked=true;Go(pFind);return true;
@@ -577,9 +592,10 @@ namespace PhoenixSetup {
   }
   void RefreshEthernet(){
    if(busy)return;ethernetAdapters.Items.Clear();
-   if(demo)ethernetAdapters.Items.Add(new EthernetAdapter{Name="PC Ethernet",Description="Demo direct connection"});
+   if(demo){ethernetAdapters.Items.Add(new EthernetAdapter{Name="PC Ethernet",Description="Demo direct connection"});ethernetAdapters.Items.Add(new EthernetAdapter{Name="PC Wi-Fi",Description="Demo router connection",Wireless=true,Up=true});}
    else try{foreach(var adapter in EthernetAdapter.List())ethernetAdapters.Items.Add(adapter);}catch(Exception error){Append("Ethernet ports: "+error.Message+"\r\n");}
    if(ethernetAdapters.Items.Count>0)ethernetAdapters.SelectedIndex=0;
+   if(WifiFlow)foreach(EthernetAdapter adapter in ethernetAdapters.Items)if(adapter.Wireless&&adapter.Up){ethernetAdapters.SelectedItem=adapter;break;}
   }
   static string LastFoundAddress(){
    // The newest discovery.json from an earlier search, so a retry can skip the search.

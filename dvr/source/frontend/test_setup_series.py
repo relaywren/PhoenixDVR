@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from test_frontend import FakeAPI, Menu, CHANNEL, RECORDING
+from test_frontend import FakeAPI, Menu, CHANNEL, RECORDING, isolate_viewing
 from test_recording_options import RecordingAPI, RULE, PROFILE
 import frontend
 import html_frontend as hf
@@ -11,6 +11,7 @@ import html_frontend as hf
 
 class SeriesAndFocusTests(unittest.TestCase):
     def setUp(self):
+        isolate_viewing(self)
         clock = patch.object(frontend, 'when', lambda value: 'MON 01 12:00')
         clock.start(); self.addCleanup(clock.stop)
 

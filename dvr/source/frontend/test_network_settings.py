@@ -34,6 +34,7 @@ class FakeTool:
 
 class NetworkPageTests(unittest.TestCase):
     def setUp(self):
+        test_frontend.isolate_viewing(self)
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         self.file = Path(tmp.name)/'network.json'
         self.tool = FakeTool(self.file)

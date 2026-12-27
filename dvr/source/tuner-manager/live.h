@@ -271,7 +271,9 @@ static void live_volume_poll(struct live_dec *d) {
             if (codes[NEXUS_InputRouterCode__deviceType / 4] != NEXUS_InputRouterDevice_eIrInput ||
                 codes[NEXUS_InputRouterCode__data__irInput__mode / 4] != 16 ||
                 ((unsigned char *)codes)[NEXUS_InputRouterCode__data__irInput__repeat]) continue;
-            live_volume_key(d, codes[NEXUS_InputRouterCode__data__irInput__code / 4]);
+            U code = codes[NEXUS_InputRouterCode__data__irInput__code / 4];
+            fprintf(stderr, "LIVE_IR CODE=%08x\n", code);
+            live_volume_key(d, code);
         }
     }
     if (tick() != d->volume_published) live_volume_publish(d);

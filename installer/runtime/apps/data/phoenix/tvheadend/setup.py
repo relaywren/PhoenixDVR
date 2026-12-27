@@ -183,19 +183,19 @@ def refresh_playlist(api, net):
     raise SystemExit('Tvheadend did not load all scanned muxes from %s; check the sweep output' % PLAYLIST)
 
 
-def discover_services(api, net_uuid, muxes):
+def discover_services(api, net_uuid, muxes, partial=False):
     # Scan individually: a blanket network scan can strand muxes when all three
     # IPTV slots are initially occupied. Never treat a partial service list as success.
     wanted = {m['uuid'] for m in muxes}
     for index, mux in enumerate(muxes):
         name = mux.get('pnetwork_name') or mux.get('name') or mux.get('iptv_muxname') or 'Multiplex '+str(index+1)
         name = re.sub(r'^muxes\.m3u - ', '', name)
-        for attempt in range(2):
+        for attempt in range(1 if partial else 2):
             report('discovery', current=index, total=len(muxes),
                    message='Discovering channels: '+name+(' (retry)' if attempt else ''))
             api.call('idnode/save', node={'uuid':mux['uuid'], 'iptv_sname':'', 'scan_state':1})
             stable, previous, completed = 0, -1, False
-            for _ in range(45):
+            for _ in range(10 if partial else 45):
                 time.sleep(2)
                 rows = muxes_of(api, net_uuid)
                 row = next((m for m in rows if m['uuid']==mux['uuid']), {})
@@ -210,24 +210,26 @@ def discover_services(api, net_uuid, muxes):
                     completed=True; break
             if completed: break
         else:
+            if partial: continue
             raise RuntimeError('Could not finish channel discovery on '+name+'. Check the antenna and retry.')
         report('discovery', current=index+1, total=len(muxes))
 
 
-def map_services(api, net_uuid):
+def map_services(api, net_uuid, partial=False):
     mux_ids = {m['uuid'] for m in muxes_of(api, net_uuid)}
     services = [s for s in api.grid('mpegts/service/grid') if s.get('multiplex_uuid') in mux_ids]
     services = [s for s in services if s.get('svcname') or s.get('name')]
     if not services:
+        if partial: return 0
         raise RuntimeError('No named services were available to map')
     names = {s['uuid']:s.get('svcname') or s.get('name') for s in services}
     report('mapping', current=0, total=len(services), message='Mapping channels…')
     before = api.call('service/mapper/status')
     started = False
-    api.call('service/mapper/save', node={'services':list(names), 'check_availability':True,
+    api.call('service/mapper/save', node={'services':list(names), 'check_availability':not partial,
               'encrypted':False, 'merge_same_name':False, 'type_tags':True,
               'provider_tags':False, 'network_tags':False})
-    for tick in range(450):
+    for tick in range(30 if partial else 450):
         time.sleep(2)
         status = api.call('service/mapper/status')
         total = int(status.get('total', 0)); done = sum(int(status.get(k, 0)) for k in ('ok','fail','ignore'))
@@ -247,6 +249,7 @@ def map_services(api, net_uuid):
             continue
         if not status.get('active') and done>=total:
             if status.get('fail'):
+                if partial: return len(ours)
                 raise RuntimeError(str(status['fail'])+' services could not be mapped. Check the antenna and retry.')
             if ours: return len(ours)
             raise RuntimeError('No channels were mapped. Check the setup log and retry.')
@@ -326,8 +329,13 @@ def firstboot(api, plan):
     finish_setup(api, net)
 
 
-def finish_setup(api, net):
-    mapped = map_services(api, net['uuid'])
+def finish_setup(api, net, partial=False):
+    try:
+        mapped = map_services(api, net['uuid'], partial=True) if partial else map_services(api, net['uuid'])
+    except RuntimeError:
+        if not partial:raise
+        mapped=len(api.grid('channel/grid'))
+        log('PARTIAL_MAPPING_RETAINED',mapped)
     log('MAPPED', mapped)
     report('mapping', message='Setting channel names from broadcast services…')
     set_channel_service_names(api, net['uuid'])
@@ -365,6 +373,27 @@ def resume_mapping(api):
     finish_setup(api, net)
 
 
+def finish_found(api):
+    previous=json.loads(STATUS.read_text()) if STATUS.exists() else {}
+    net=network(api)
+    if not net:raise RuntimeError('Setup network is missing')
+    if PROGRESS is not None:PROGRESS.data.update(previous,state='running',pid=os.getpid())
+    if previous.get('stage') in ('sweep','capacity') and previous.get('found_muxes'):
+        spec=importlib.util.spec_from_file_location('partial_sweep',SWEEP)
+        sweep=importlib.util.module_from_spec(spec);spec.loader.exec_module(sweep)
+        found=[(int(row['frequency']),int(row['bandwidth']),str(row['name'])) for row in previous['found_muxes']]
+        sweep.write_muxes(found)
+        try:
+            run_phase(CAPACITY,'--keep-found')
+            api.call('idnode/save',node={'uuid':net['uuid'],'enabled':True})
+            muxes=refresh_playlist(api,net)
+            discover_services(api,net['uuid'],muxes,partial=True)
+        except (RuntimeError,ValueError,SystemExit) as exc:
+            log('PARTIAL_SCAN',str(exc)[:160])
+    api.call('idnode/save',node={'uuid':net['uuid'],'enabled':True})
+    finish_setup(api,net,partial=True)
+
+
 def stop_setup(proc=Path('/proc'), lock=Path('/run/channel-setup.lock')):
     signalled = set()
     for _ in range(75):
@@ -395,7 +424,7 @@ def stop_setup(proc=Path('/proc'), lock=Path('/run/channel-setup.lock')):
 def main():
     global PROGRESS
     p = argparse.ArgumentParser()
-    p.add_argument('phase', choices=['seed', 'firstboot', 'rescan', 'resume-mapping', 'stop'])
+    p.add_argument('phase', choices=['seed', 'firstboot', 'rescan', 'resume-mapping', 'stop', 'finish-found'])
     p.add_argument('--url', default='http://127.0.0.1:9981')
     p.add_argument('--username', default='admin')
     p.add_argument('--allowed', default='0.0.0.0/0', help='Tvheadend access prefix, e.g. 192.168.1.0/24')
@@ -416,7 +445,10 @@ def main():
         signal.signal(signal.SIGINT, interrupted)
         try:
             api = API(c['url'], c['username'], c['password'])
-            if a.phase == 'resume-mapping': resume_mapping(api)
+            if a.phase == 'finish-found':
+                api.wait()
+                finish_found(api)
+            elif a.phase == 'resume-mapping': resume_mapping(api)
             else: firstboot(api, a.plan)
         except BaseException as exc:
             report(state='error', error=str(exc)[:240], message=str(exc)[:240])

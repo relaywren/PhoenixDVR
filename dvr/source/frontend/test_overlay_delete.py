@@ -32,6 +32,7 @@ class DeleteAPI(KeyAPI):
 
 class Base(unittest.TestCase):
     def setUp(self):
+        test_frontend.isolate_viewing(self)
         for target in ('frontend.when', 'html_frontend.clock'):
             p = patch(target, lambda *a: 'MON 10 12:00')
             p.start(); self.addCleanup(p.stop)

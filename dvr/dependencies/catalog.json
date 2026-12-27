@@ -14,7 +14,8 @@
         "tvheadend",
         "python3",
         "tzdata",
-        "ca-certificates-bundle"
+        "ca-certificates-bundle",
+        "ffmpeg"
       ],
       "observed_versions": [
         "ca-certificates-bundle-20261020-r0",

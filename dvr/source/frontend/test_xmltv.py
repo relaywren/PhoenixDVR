@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import test_frontend
 import frontend
 from epg_settings import EPGSettings
 import xmltv
@@ -58,6 +59,7 @@ class API:
 
 class XMLTVTests(unittest.TestCase):
     def setUp(self):
+        test_frontend.isolate_viewing(self)
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.store = xmltv.Store(Path(self.temporary.name))

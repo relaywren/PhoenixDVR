@@ -10,6 +10,7 @@ from wifi_settings import WifiSettings
 
 class WifiPageTests(unittest.TestCase):
     def setUp(self):
+        test_frontend.isolate_viewing(self)
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         d = Path(tmp.name)
         self.devices = d/'pci'; (self.devices/'0000:01:00.0').mkdir(parents=True)

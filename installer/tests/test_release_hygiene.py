@@ -1,5 +1,6 @@
 import importlib.util,io,struct,tarfile,tempfile,unittest,zipfile,hashlib
 from pathlib import Path
+from unittest.mock import patch
 spec=importlib.util.spec_from_file_location('release_hygiene',Path(__file__).parents[1]/'tools/verify-release.py')
 audit=importlib.util.module_from_spec(spec);spec.loader.exec_module(audit)
 
@@ -57,5 +58,14 @@ class HygieneTests(unittest.TestCase):
    policy=[{'artifact_suffix':'upstream.exe','sha256':hashlib.sha256(data).hexdigest(),'problems':['PE debug directory']}]
    self.assertTrue(audit.verify([path],policy)['passed'])
    path.write_bytes(data+b'changed');self.assertFalse(audit.verify([path],policy)['passed'])
+ def test_storage_bundle_naming_exception_requires_exact_reviewed_archive(self):
+  raw=io.BytesIO()
+  with tarfile.open(fileobj=raw,mode='w:gz') as archive:
+   data=audit.NAMING_TERMS[0];entry=tarfile.TarInfo('lib/upstream.so');entry.size=len(data);archive.addfile(entry,io.BytesIO(data))
+  with tempfile.TemporaryDirectory() as d:
+   path=Path(d)/'storage-tools.tar.gz';path.write_bytes(raw.getvalue())
+   with patch.object(audit,'UPSTREAM_TOOLS_SHA256',hashlib.sha256(raw.getvalue()).hexdigest()):
+    result=audit.verify([path]);self.assertTrue(result['passed']);self.assertEqual(len(result['upstream_naming_matches']),1)
+    path.write_bytes(raw.getvalue()+b'changed');self.assertFalse(audit.verify([path])['passed'])
 
 if __name__=='__main__':unittest.main()

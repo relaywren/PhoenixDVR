@@ -18,6 +18,7 @@ GB = 10**9
 
 class OptionsTests(unittest.TestCase):
     def setUp(self):
+        test_frontend.isolate_viewing(self)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -33,11 +34,11 @@ class OptionsTests(unittest.TestCase):
         self.menu.selection = next(i for i, row in enumerate(self.menu.items) if row[1] == 'timeshift-options')
         self.menu.command('OK')
         self.assertIn('Default (4 hours)', self.menu.items[0][0])
-        self.assertIn('[selected]', self.menu.items[2][0])
-        self.menu.command('DOWN'); self.menu.command('OK')
+        self.assertTrue(self.menu.items[4][0].startswith('\u2713'))
+        self.menu.selection = 3; self.menu.command('OK')
         self.assertTrue(self.settings.continuous_buffer)
-        self.assertIn('[selected]', self.menu.items[1][0])
-        self.assertNotIn('[selected]', self.menu.items[2][0])
+        self.assertTrue(self.menu.items[3][0].startswith('\u2713'))
+        self.assertFalse(self.menu.items[4][0].startswith('\u2713'))
         self.assertTrue(hf.native.ViewingSettings(self.settings.path).continuous_buffer)
         self.menu.command('DOWN'); self.menu.command('OK')
         self.assertFalse(self.settings.continuous_buffer)
@@ -102,7 +103,7 @@ class OptionsTests(unittest.TestCase):
         self.assertFalse(c.interrupt.is_set())
         self.settings.save(timeshift_continuous=False)
         c.maintenance()
-        self.assertTrue(c.interrupt.is_set())
+        self.assertFalse(c.interrupt.is_set())
 
     def shift(self):
         ts = Mock(spec=hf.Timeshift)
@@ -159,6 +160,7 @@ class OptionsTests(unittest.TestCase):
 
 class BufferTests(unittest.TestCase):
     def setUp(self):
+        test_frontend.isolate_viewing(self)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -248,6 +250,58 @@ class BufferTests(unittest.TestCase):
         (self.root/'live.ts').write_bytes(b'\x00' * len(data))
         self.assertEqual(hf.audio_args(ts.wait_streams(threading.Event(), 0)),
                          ['-audio', str(0x289), '-audio_type', 'ac3'])
+
+    def test_sidecar_retains_video_pcr_and_tracks_rolling_window(self):
+        from test_html_frontend import pat_pmt
+        ts = hf.Timeshift(None, folder=self.root)
+        ts.started_at = time.time() - 3 * 86400
+        data = bytearray(pat_pmt())
+        data[188 + 5 + 8:188 + 5 + 10] = bytes([0xe0, 135])
+        ts.streams, ts.pcr = hf.stream_pids(data, metadata=True)
+        ts.freed, ts.freed_at = 64 << 20, ts.started_at + 3 * 86400 - 14400
+        env = ts.playback_env()
+        fields = (self.root/'live.ts.meta').read_text().split()
+        self.assertEqual(fields[:2], ['PHOENIX_TIMESHIFT_V1', env['PLAYER_BUFFER_ID']])
+        self.assertEqual(fields[2:7], ['511', 'h264', '649', 'ac3', '135'])
+        self.assertEqual(int(fields[7]), (3 * 86400 - 14400) * 1000 + 3000)
+        self.assertFalse((self.root/'live.ts.meta.new').exists())
+        ts._remove()
+        self.assertFalse((self.root/'live.ts.meta').exists())
+
+    def test_metadata_recovery_reads_retained_packets_after_reclaimed_header(self):
+        from test_html_frontend import pat_pmt
+        ts = hf.Timeshift(None, folder=self.root)
+        ts.started_at = time.time() - 20000
+        ts.freed = 188 * 100
+        (self.root/'live.ts').write_bytes(b'\0' * ts.freed + pat_pmt())
+        ts.playback_env()
+        self.assertIn((511, 'h264'), ts.streams)
+        self.assertEqual(ts.pcr, 511)
+
+    def test_channel_change_discards_sidecar_and_changes_session(self):
+        ts = hf.Timeshift(None, folder=self.root, launch_index=lambda *a: None)
+        ts.streams, ts.pcr = [(519, 'mpeg2'), (720, 'mpeg')], 135
+        ts._metadata()
+        old_session = ts.session
+        self.assertTrue((self.root/'live.ts.meta').exists())
+        with patch.object(hf.threading, 'Thread'):
+            self.assertTrue(ts.begin(STREAM))
+        self.assertNotEqual(ts.session, old_session)
+        self.assertFalse((self.root/'live.ts.meta').exists())
+
+    def test_launch_passes_metadata_only_for_current_buffer(self):
+        from test_html_frontend import pat_pmt
+        ts = hf.Timeshift(None, folder=self.root)
+        ts.streams, ts.pcr = hf.stream_pids(pat_pmt(), metadata=True)
+        seen = []
+        runner = hf.Runner.__new__(hf.Runner)
+        runner.timeshift = ts
+        runner.launch_player = lambda *args: seen.append(dict(hf.PLAYER_EXTRA_ENV))
+        runner._launch(ts.chroot_dir + '/live.ts', True, ts.chroot_dir + '/live.nav')
+        self.assertEqual(seen[0]['PLAYER_BUFFER_ID'], ts.session)
+        self.assertNotIn('PLAYER_BUFFER_ID', hf.PLAYER_EXTRA_ENV)
+        runner._launch('/media/recordings/test.ts', False, None)
+        self.assertNotIn('PLAYER_BUFFER_ID', seen[1])
 
 
 if __name__ == '__main__':

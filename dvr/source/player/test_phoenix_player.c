@@ -223,6 +223,55 @@ int main(void)
     timeshift = 0; fake_first = fake_last = 0;
     puts("PASS live buffer: scrub and skip clamped to the buffered range");
 
+    /* Metadata survives a sparse/reclaimed TS header and is session-bound. */
+    char meta_path[] = "/tmp/phoenix-buffer-meta-XXXXXX";
+    int meta_fd = mkstemp(meta_path); assert(meta_fd >= 0);
+    FILE *meta_file = fdopen(meta_fd, "w"); assert(meta_file);
+    fputs("PHOENIX_TIMESHIFT_V1 session-a 519 mpeg2 720 mpeg 519 244803000\n", meta_file);
+    fclose(meta_file);
+    timeshift = 1; buffer_meta = meta_path; buffer_id = "session-a"; buffer_first = 0;
+    assert(load_buffer_metadata(&m));
+    assert(m.vpid == 519 && m.vcodec == NEXUS_VideoCodec_eMpeg2 && m.pcr == 519);
+    assert(m.apid == 720 && m.acodec == NEXUS_AudioCodec_eMpeg);
+    fake_first = 0; fake_last = 259200000; fake_pos = 245000000;
+    struct status retained;
+    assert(!read_status(&retained) && retained.first == 244803000);
+    assert(clamp_target(&retained, 1000) == 244803000);
+    buffer_id = "session-b"; buffer_first = 0;
+    assert(!load_buffer_metadata(&m) && buffer_first == 0);
+    buffer_id = "session-a";
+    meta_file = fopen(meta_path, "w"); assert(meta_file);
+    fputs("PHOENIX_TIMESHIFT_V1 session-a 519 mpeg2 720 mpeg 519 245003000\n", meta_file);
+    fclose(meta_file);
+    assert(!read_status(&retained) && retained.first == 245003000);
+    assert(clamp_target(&retained, 244803000) == 245003000);
+    fake_pos = 244000000; fake_state = NEXUS_PlaybackState_ePaused; fake_rate = 0;
+    enforce_buffer_window();
+    assert(last_seek == 245003000 && fake_state == NEXUS_PlaybackState_ePaused);
+    fake_pos = 244000000; fake_state = NEXUS_PlaybackState_ePlaying; fake_rate = -2000; level = -1;
+    enforce_buffer_window();
+    assert(last_seek == 245003000 && fake_rate == 1000 && level == 0);
+    meta_file = fopen(meta_path, "w"); assert(meta_file);
+    fputs("PHOENIX_TIMESHIFT_V1 session-a 519 unknown 720 mpeg 519 99999999999999999999\n", meta_file);
+    fclose(meta_file);
+    assert(!load_buffer_metadata(&m) && buffer_first == 245003000);
+    unlink(meta_path); buffer_meta = buffer_id = NULL; buffer_first = 0;
+    timeshift = 0; fake_first = fake_last = 0;
+    puts("PASS session metadata: video/PCR, stale or malformed rejection, moving retained bounds");
+
+    /* Compatibility with old captures: seek over an actual sparse hole. */
+    char sparse_path[] = "/tmp/phoenix-buffer-sparse-XXXXXX";
+    int sparse_fd = mkstemp(sparse_path); assert(sparse_fd >= 0);
+    off64_t sparse_start = ((8 << 20) + 187) / 188 * 188;
+    assert(lseek64(sparse_fd, sparse_start, SEEK_SET) == sparse_start);
+    assert(write(sparse_fd, ts, sizeof ts) == sizeof ts);
+    close(sparse_fd);
+    memset(&m, 0, sizeof m); timeshift = 1; stopping = 0;
+    assert(probe_file(sparse_path, &m) == 0);
+    assert(m.vpid == 0x101 && m.pcr == 0x101);
+    unlink(sparse_path); timeshift = 0;
+    puts("PASS legacy sparse buffer: video probe skips reclaimed header");
+
     audio = (void *)1;
     vol_keys[0] = 0x11; vol_keys[1] = 0x12; vol_keys[2] = 0x13;
     vol_level = 20;

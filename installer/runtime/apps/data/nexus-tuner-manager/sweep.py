@@ -65,6 +65,7 @@ def sweep(candidates, offsets, lock=probe, log=print):
         else:
             log('SWEEP_NONE %s' % name)
         log('SETUP_PROGRESS '+json.dumps({'stage':'sweep','current':index+1,'total':len(candidates),'found':len(found),
+             'found_muxes': [{'frequency':f,'bandwidth':b,'name':n} for f,b,n in found],
              'muxes':['%s — %.3f MHz' % (n,f/1000000) for f,b,n in found],
              'message':name+' checked; '+str(len(found))+' multiplexes found'}))
     return found

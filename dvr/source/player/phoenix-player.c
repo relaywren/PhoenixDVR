@@ -149,6 +149,9 @@ static unsigned connect_id;
 static int allocated, connected, vstarted, astarted, pump_started, playback_started;
 static U alloc_results[WORDS(NxClient_AllocResults)];
 static int http_fd = -1, is_http, timeshift;
+static const char *buffer_meta, *buffer_id;
+static U buffer_first;
+static unsigned audio_codec(const char *name);
 
 static void stop_signal(int sig) { (void)sig; stopping = 1; }
 static void on_end_of_stream(void *context, int param) { (void)context; (void)param; end_of_stream = 1; }
@@ -279,6 +282,18 @@ static int probe_file(const char *path, struct media *out)
     int fd = open(path, O_RDONLY | O_LARGEFILE), waited = 0;
     size_t n = 0;
     if (fd < 0) return -1;
+    /* Old captures have no sidecar. Skip reclaimed sparse extents rather than
+     * probing zeroes. Round up to a complete TS packet before looking for PSI. */
+    if (timeshift) {
+        off64_t first = lseek64(fd, 0, 3); /* SEEK_DATA, Linux */
+        if (first < 0) {
+            /* Some filesystems cannot report sparse extents. The recent tail
+             * still contains repeated PAT/PMT packets and has not been trimmed. */
+            off64_t end = lseek64(fd, 0, SEEK_END);
+            first = end > (off64_t)sizeof b ? end - (off64_t)sizeof b : 0;
+        }
+        lseek64(fd, (first + 187) / 188 * 188, SEEK_SET);
+    }
     /* A growing file (live buffer, recording in progress) may not hold a PMT yet. */
     while (!stopping) {
         ssize_t r = read(fd, b + n, sizeof b - n);
@@ -288,6 +303,51 @@ static int probe_file(const char *path, struct media *out)
     }
     close(fd);
     return out->found ? 0 : -1;
+}
+
+/* The writer replaces this small sidecar atomically after each trim. A random
+ * session id prevents metadata from a previous channel/capture being reused. */
+static int metadata_number(const char *s, U *out)
+{
+    uint64_t n = 0;
+    if (!s || !*s) return 0;
+    for (; *s; s++) {
+        if (*s < '0' || *s > '9') return 0;
+        n = n * 10 + (unsigned)(*s - '0');
+        if (n > INT32_MAX) return 0;
+    }
+    *out = (U)n;
+    return 1;
+}
+
+static int load_buffer_metadata(struct media *out)
+{
+    char line[256], *save, *part[9];
+    U vp, ap, pcr, first;
+    if (!timeshift || !buffer_meta || !buffer_id) return 0;
+    FILE *f = fopen(buffer_meta, "r");
+    if (!f) return 0;
+    int ok = fgets(line, sizeof line, f) != NULL;
+    fclose(f);
+    if (!ok || !strchr(line, '\n')) return 0;
+    unsigned count = 0;
+    for (char *p = strtok_r(line, " \r\n", &save); p && count < 9; p = strtok_r(NULL, " \r\n", &save))
+        part[count++] = p;
+    if (count != 8 || strcmp(part[0], "PHOENIX_TIMESHIFT_V1") || strcmp(part[1], buffer_id)
+        || !metadata_number(part[2], &vp) || !metadata_number(part[4], &ap)
+        || !metadata_number(part[6], &pcr) || !metadata_number(part[7], &first)
+        || vp >= 8191 || ap >= 8191 || pcr >= 8191) return 0;
+    unsigned vc = !strcmp(part[3], "mpeg2") ? NEXUS_VideoCodec_eMpeg2
+        : !strcmp(part[3], "h264") ? NEXUS_VideoCodec_eH264
+        : !strcmp(part[3], "h265") ? NEXUS_VideoCodec_eH265 : 0;
+    unsigned ac = audio_codec(part[5]);
+    if ((!vp && !ap) || (vp && !vc) || (ap && !ac)) return 0;
+    if (first > buffer_first) buffer_first = first;
+    if (out) {
+        *out = (struct media){ .vpid = vp, .vcodec = vc, .apid = ap,
+                              .acodec = ac, .pcr = pcr, .found = 1 };
+    }
+    return 1;
 }
 
 /* ---- HTTP (loopback only): GET the URL, return the socket after the headers ---- */
@@ -419,6 +479,8 @@ static int read_status(struct status *s)
     s->bytes = AT32(st, NEXUS_PlaybackStatus__bytesPlayed);
     s->first = AT32(st, NEXUS_PlaybackStatus__first);
     s->last = AT32(st, NEXUS_PlaybackStatus__last);
+    load_buffer_metadata(NULL);
+    if (timeshift && buffer_first > s->first) s->first = buffer_first;
     return 0;
 }
 
@@ -602,6 +664,17 @@ static void poll_keys(void)
     }
 }
 
+static void enforce_buffer_window(void)
+{
+    struct status s;
+    if (!timeshift || read_status(&s) || s.first >= s.last || s.pos >= s.first) return;
+    int paused = paused_now(&s);
+    if (s.rate < 0) { trick(1000); level = 0; }
+    int rc = NEXUS_Playback_Seek(playback, (U)clamp_target(&s, (int)s.first));
+    if (paused) NEXUS_Playback_Pause(playback);
+    fprintf(stderr, "PLAYER_BUFFER_OVERTAKEN TO=%u RC=%d\n", s.first, rc);
+}
+
 /* ---- Set-up and tear-down ---- */
 static void cleanup(void)
 {
@@ -736,6 +809,8 @@ static int start_file(const char *path, const char *index)
     if (NEXUS_Playback_Start(playback, file, NULL)) return 25;
     playback_started = 1;
     int start = env_int("PLAYER_START_MS", 0);
+    struct status bounds;
+    if (!read_status(&bounds)) start = clamp_target(&bounds, start);
     if (start > 0) fprintf(stderr, "PLAYER_RESUME TO=%d RC=%d\n", start, NEXUS_Playback_Seek(playback, (U)start));
     return 0;
 }
@@ -832,10 +907,12 @@ static unsigned audio_codec(const char *name)
 int main(int argc, char **argv)
 {
     const char *target = NULL, *index = NULL;
+    int probe_only = 0;
     int force_vpid = -1, force_apid = -1;
     unsigned force_acodec = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-timeshift")) timeshift = 1;
+        else if (!strcmp(argv[i], "--probe-only")) probe_only = 1;
         else if (!strcmp(argv[i], "-once")) continue;
         else if (!strcmp(argv[i], "-gui") && i + 1 < argc) i++;
         else if (!strcmp(argv[i], "-video") && i + 1 < argc) force_vpid = (int)parse_uint(argv[++i], NULL);
@@ -863,13 +940,17 @@ int main(int argc, char **argv)
         }
         av.found = av.found || probe_buffer(head, head_n, &av);
     } else {
-        probe_file(target, &av);
+        buffer_meta = getenv("PLAYER_BUFFER_META");
+        buffer_id = getenv("PLAYER_BUFFER_ID");
+        buffer_first = 0;
+        if (!load_buffer_metadata(&av)) probe_file(target, &av);
     }
     if (force_vpid > 0) { av.vpid = (unsigned)force_vpid; if (!av.vcodec) av.vcodec = NEXUS_VideoCodec_eMpeg2; }
     if (force_apid > 0) { av.apid = (unsigned)force_apid; if (force_acodec) av.acodec = force_acodec; }
     if (!av.vpid && !av.apid) { fprintf(stderr, "PLAYER_NO_PROGRAM\n"); if (http_fd >= 0) close(http_fd); return 3; }
     fprintf(stderr, "PLAYER_MEDIA VIDEO=%u/%u AUDIO=%u/%u PCR=%u HTTP=%d TIMESHIFT=%d INDEX=%d\n",
             av.vpid, av.vcodec, av.apid, av.acodec, av.pcr, is_http, timeshift, index != NULL);
+    if (probe_only) { if (http_fd >= 0) close(http_fd); return 0; }
     volume_load();
     U js[WORDS(NxClient_JoinSettings)];
     memset(js, 0, sizeof js);
@@ -889,6 +970,9 @@ int main(int argc, char **argv)
             last = now;
             publish();
             struct status s;
+            /* The writer can overtake a paused viewer or reverse playback.
+             * Never continue reading an extent that has been reclaimed. */
+            enforce_buffer_window();
             if (finish_at_end && !scrub_active && !read_status(&s) && at_end(&s, now)) {
                 ended = 1;
                 fprintf(stderr, "PLAYER_END_REACHED POS=%u LAST=%u\n", s.pos, s.last);

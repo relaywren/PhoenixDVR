@@ -1,5 +1,67 @@
 # Runtime design
 
+## Channel and playback configuration
+
+Settings separates Channel Configuration, Live TV and Remote Control. Channel
+enable changes use TVHeadend UUID updates and invalidate cached guide state.
+The administration list requests `channel/grid` with `all=1`, including disabled
+channels on every page and after toggling. Viewing lists retain their normal
+enabled-channel filtering.
+Rescanning checks recording conflicts and reuses the setup workflow. Stopped or
+incomplete scans can map retained services; partial capacity approval includes
+only successfully checked multiplexes.
+
+Live capture policy is independent of playback visibility. Overlay defaults off;
+menus mute/hide decoding while capture can continue. Stop temporarily hides an
+enabled overlay. Resume-last-channel defaults on for new settings. Volume learning
+uses non-repeat raw codes logged by the active player/tuner and saves only after
+confirmation, retaining mute. Quick repeated Info shows available diagnostics.
+
+Text toggles software subtitles over the video plane. A bounded basic-Latin
+teletext decoder reads subtitle data units; optional FFmpeg supplies DVB bitmap
+frames without transcoding AV. PCR-based positioning excludes reclaimed buffer
+bytes and restarts after seeks. Missing bitmap decoder is reported in the UI.
+Teletext selection uses the PMT language/type/page descriptors, preferring the
+normal English subtitle track. PSI sections may span TS packets. Only the
+selected PID/page contributes captions; other teletext pages cannot clear it.
+Both subtitle and ordinary teletext units can carry rows for that selected page.
+The Text notice identifies the selected language/page. Recordings and retained
+buffers use the same selection path, reading PMT data after reclaimed bytes.
+Caption text uses 44px white Arial/Helvetica/DejaVu Sans with black boxes behind
+each line, preserving broadcast casing and line breaks. Captions rise above the
+lower third while it is visible. Info carries the synopsis separately from the
+programme title; the centre panel is hidden if the synopsis is missing or only
+repeats that title. The second-press diagnostics remain available.
+Full international teletext and hardware caption synchronization need further
+acceptance. Startup repairs installer-owned TVHeadend LAN ACL entries.
+
+## Experimental network player input
+
+`source/frontend/network_player.py` is a standalone prototype, separate from menu
+and peer discovery. `htsp.py` implements bounded synchronous HTSP v24 framing,
+authentication, recording reads and byte seeks. Recording playback uses HTSP
+fileRead; live TV requests a fresh HTSP ticket and receives a pass-profile MPEG-TS
+stream over HTTP. Direct HTTP/HTTPS transport streams are also accepted. A private
+loopback relay normalizes input for the existing NxClient hardware player, keeping
+network protocols and credentials out of the vendor-ABI process. No tuner-manager
+or Wayland changes are needed. Probe mode checks TS framing only, not codec support.
+
+The prototype is opt-in and not shipped. Standalone playback
+requires the normal frontend to be stopped first, and the native Phoenix player
+installed and selected. Default --play uses `network_cache.py`: finished recordings
+are downloaded completely and indexed before playback; live streams use a private
+rolling TS/NAV buffer through the existing timeshift engine, with no tuner mapping.
+Both use the native indexed-file controls (skip, scrub, FF/RW and pause), constrained
+to available indexed content. The cache defaults to 8 GB, reserves free space and
+owns a distinct chroot bind mount. Failure to stop/unmount retains private files.
+--sequential preserves the earlier unindexed relay path. --prepare-only validates
+recording staging/indexing without decoder allocation. No persistent resume or
+watched-state changes are added. Full HTSP live subscriptions would
+need elementary-stream/PES integration or a TS remuxer. See
+`docs/NETWORK-PLAYER-PROTOTYPE.md` for source configurations and acceptance steps.
+On-board transport, recording indexing and live-buffer indexing have been tested;
+physical remote controls and on-screen playback remain to be accepted.
+
 ## Volume keys and direct live audio
 
 When settings/volume-keys is absent, playback uses the previously discovered NEC
@@ -83,6 +145,16 @@ or disk pressure. Player/index offsets stay fixed. Unsupported hole punching or
 insufficient space stops capture safely instead of exceeding the limit. Index size
 is included in the byte budget. Audio metadata is cached before old TS blocks are
 reclaimed so a retained buffer can resume with the proper track.
+
+Each capture also owns an atomically replaced `live.ts.meta` sidecar. It stores
+video/audio PIDs and codec names, the separate PCR PID, a random capture-session
+identifier and the oldest retained seek time. The native player accepts metadata
+only for the session passed by its launcher, refreshes the lower seek bound while
+playing, and moves a paused or rewinding viewer forward when capture overtakes
+their position. Codec detection no longer depends on the reclaimed file header.
+Old captures without metadata are probed at the first retained extent (or the
+recent tail when extent discovery is unavailable). The scrub marker and time
+label use the retained window's coordinates, matching the main buffer bar.
 
 The tuner-manager `/buffer/<frequency>/<sid>[/bandwidth]` endpoint reserves tuner
 four exactly as `/live` does but starts with video/audio decoding disabled. This

@@ -23,16 +23,16 @@ class ReadyRecoveryTests(unittest.TestCase):
   stack.enter_context(patch.object(stage2,'event'))
   stack.enter_context(patch.object(stage2,'TARGET',None))
   return stack
- def test_missing_serial_returns_ready_then_rescans_without_reboot_or_rehash(self):
+ def test_changed_storage_returns_ready_then_rescans_without_reboot_or_rehash(self):
   choices=[]
   def choose(*args):
    choices.append(1)
-   if len(choices)==1:raise ValueError('Erase requires a stable drive serial or WWID; prepare this drive separately')
+   if len(choices)==1:raise ValueError('Selected storage identity changed; scan the drives again')
    stage2.TARGET={'device':'/dev/sdc1'};return 'prepared external drive'
   with self.fixture(),patch.object(stage2,'select_storage',side_effect=choose),patch.object(stage2,'verify_storage'),patch.object(stage2,'run') as commands,patch.object(stage2,'request_retry') as prompt,patch.object(stage2.harvest,'check') as harvest:
    model,free=stage2.ready_target(Path('verified-package'),'original-manifest')
    self.assertEqual(model,'prepared external drive');self.assertEqual(len(choices),2)
-   self.assertEqual(prompt.call_args.args[0],'ready-to-install');self.assertIn('WWID',prompt.call_args.args[1])
+   self.assertEqual(prompt.call_args.args[0],'ready-to-install');self.assertIn('identity changed',prompt.call_args.args[1])
    self.assertTrue(prompt.call_args.kwargs['restartable']);harvest.assert_not_called()
    self.assertEqual(commands.call_args.args,('mount','-t','xfs','-o','ro,norecovery','/dev/sdc1',str(stage2.DISK)))
  def test_detached_readonly_mount_is_released_before_probing_replacement(self):
@@ -43,6 +43,16 @@ class ReadyRecoveryTests(unittest.TestCase):
    with patch.object(stage2,'select_storage',side_effect=choose):stage2.ready_target(Path('package'),'manifest')
    self.assertEqual(commands.call_args_list[0].args,('umount',str(stage2.DISK)))
    verify.assert_called_once()
+ def test_inherited_readonly_mount_reaches_picker_without_automatic_unmount(self):
+  mount='/dev/sdb1 '+str(stage2.DISK)+' xfs ro,norecovery 0 0\n'
+  with self.fixture(mount),patch.object(stage2,'run') as commands,patch.object(stage2,'verify_storage'):
+   def choose(*args):
+    commands.assert_not_called()
+    stage2.TARGET={'device':'/dev/sdb1'}
+    return 'drive explicitly unmounted by picker'
+   with patch.object(stage2,'select_storage',side_effect=choose):stage2.ready_target(Path('package'),'manifest')
+   self.assertEqual(commands.call_count,1)
+   self.assertEqual(commands.call_args.args[0],'mount')
  def test_ready_resume_rechecks_after_separate_drive_preparation(self):
   from types import SimpleNamespace
   selected=dict(device='/dev/sdb',model='D',serial='',transport='usb',sectors=storage.MIN_SECTORS)

@@ -69,29 +69,33 @@ namespace PhoenixSetup {
   }
  }
  public sealed class StorageDisk {
-  public string device,model,serial,transport;public long sectors;public bool xfs;
-  public override string ToString(){return String.Format("{0} — {1} — {2:0.0} GiB — {3}{4}",transport=="usb"?"External USB":"Internal SATA",model,sectors*512.0/1073741824,device,xfs?" (XFS)":" (needs preparation)");}
+  public string device,model,serial,wwid,transport,reason;public string[] mountpoints;public long sectors;public bool xfs,requires_unmount,eligible=true;
+  public override string ToString(){return String.Format("{0} — {1} — {2:0.0} GB — {3}{4}",transport=="usb"?"External USB":transport=="sata"?"Internal SATA":"Disk",model,sectors*512.0/1000000000,device,!eligible?" (unavailable)":xfs?" (XFS)":" (needs preparation)");}
  }
  public static class StorageProtocol {
   public static List<StorageDisk> Disks(Dictionary<string,object> evt){
    if(!evt.ContainsKey("protocol_version")||Convert.ToInt32(evt["protocol_version"])!=1||!evt.ContainsKey("request_id")||!Regex.IsMatch(Convert.ToString(evt["request_id"]),@"^[0-9a-f]{32}$"))throw new IOException("Invalid storage selection request");
    var disks=Json.Read<List<StorageDisk>>(Json.Write(evt["disks"]));var seen=new HashSet<string>();
    if(disks==null||disks.Count==0)throw new IOException("No eligible Phoenix storage drive");
-   foreach(var d in disks)if(!Regex.IsMatch(d.device??"",@"^/dev/sd[a-z]$")||!seen.Add(d.device)||String.IsNullOrWhiteSpace(d.model)||(d.transport!="usb"&&d.transport!="sata")||d.sectors<134217728)throw new IOException("Invalid offered storage identity");
+   foreach(var d in disks)if(!Regex.IsMatch(d.device??"",@"^/dev/sd[a-z]+$")||!seen.Add(d.device)||String.IsNullOrWhiteSpace(d.model)||(d.eligible&&d.transport!="usb"&&d.transport!="sata")||d.sectors<488281250)throw new IOException("Invalid offered storage identity");
    return disks;
   }
-  public static string Reply(Dictionary<string,object> evt,string device,bool initialize=false,string confirmation=""){
+  public static string Reply(Dictionary<string,object> evt,string device,bool initialize=false,string confirmation="",bool unmountReadonly=false){
    var d=Disks(evt).Find(v=>v.device==device);if(d==null)throw new IOException("Storage was not offered");
-   if(initialize)throw new IOException("Drive formatting is not supported by this installer. Prepare the drive separately.");
+   if(!d.eligible)throw new IOException(d.reason??"This drive is unavailable.");
+   if(d.requires_unmount&&!unmountReadonly)throw new IOException("Confirm unmounting this drive's read-only partitions first.");
+   if(initialize){if(!evt.ContainsKey("can_initialize")||!Convert.ToBoolean(evt["can_initialize"])||confirmation!="ERASE "+device)throw new IOException("Drive erase requires explicit confirmation and the RAM formatting tools.");return Json.Write(new{request_id=Convert.ToString(evt["request_id"]),device=device,initialize=true,erase_confirmation=confirmation,unmount_readonly=unmountReadonly});}
    if(!d.xfs)throw new IOException("Prepare this drive separately with an XFS first partition compatible with the DVR's Linux 4.1 kernel, then return to Ready to install.");
-   return Json.Write(new{request_id=Convert.ToString(evt["request_id"]),device=device,initialize=false,erase_confirmation=""});
+   return Json.Write(new{request_id=Convert.ToString(evt["request_id"]),device=device,initialize=false,erase_confirmation="",unmount_readonly=unmountReadonly});
   }
  }
  public static class RetryProtocol {
   public static bool ResetsConfiguration(Dictionary<string,object> evt){string code=evt.ContainsKey("code")?Convert.ToString(evt["code"]):"";return code=="configuration"||code=="ready-to-install";}
   public static string Reply(Dictionary<string,object> evt,bool retry){
    if(!evt.ContainsKey("protocol_version")||Convert.ToInt32(evt["protocol_version"])!=1||!evt.ContainsKey("retry_id")||!Regex.IsMatch(Convert.ToString(evt["retry_id"]),@"^[0-9a-f]{16}$"))throw new IOException("Invalid repair checkpoint; no retry command sent");
-   return "PHOENIX_RETRY "+Convert.ToBase64String(Encoding.UTF8.GetBytes(Json.Write(new{retry_id=Convert.ToString(evt["retry_id"]),retry=retry})));
+   bool remove=retry&&evt.ContainsKey("remove_existing")&&evt["remove_existing"] is bool&&(bool)evt["remove_existing"];
+   if(remove&&(!evt.ContainsKey("can_remove_existing")||!Convert.ToBoolean(evt["can_remove_existing"])||Convert.ToString(evt["code"])!="existing-installation"))throw new IOException("Folder removal was not offered");
+   return "PHOENIX_RETRY "+Convert.ToBase64String(Encoding.UTF8.GetBytes(Json.Write(new{retry_id=Convert.ToString(evt["retry_id"]),retry=retry,remove_existing=remove,erase_confirmation=remove?"REMOVE PHOENIX FOLDERS":""})));
   }
  }
  public static class BootSlots {

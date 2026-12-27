@@ -22,6 +22,7 @@ def build(output,local_terminal=False,setup_hdmi=True,native=None):
     # Ethernet selects the final boot hook once. It initially enters the existing
     # signed-kernel installer; successful stage2 replaces this with normal boot.
     spec=importlib.util.spec_from_file_location('payload_builder',ROOT/'tools/build-payload.py');builder=importlib.util.module_from_spec(spec);spec.loader.exec_module(builder)
+    builder.copy_storage_tools(output)
     command=builder.installer_template()
     if local_terminal:command=command.replace(' rw runlevel=1 ',' phoenix.local_terminal=1 rw runlevel=1 ')
     if not setup_hdmi:command=command.replace(' rw runlevel=1 ',' phoenix.setup_hdmi=0 rw runlevel=1 ')
@@ -29,7 +30,8 @@ def build(output,local_terminal=False,setup_hdmi=True,native=None):
     sums=output/'phoenix/SHA256SUMS';manifest=output/'payload.json'
     files=sorted(p for p in output.rglob('*') if p.is_file() and p not in (sums,manifest))
     sums.write_bytes(''.join(sha(p)+'  '+p.relative_to(output).as_posix()+'\n' for p in files).encode('ascii'))
-    files=sorted(files+[sums]);data={'Format':1,'ProtocolVersion':7,'Release':'prepared-storage-development','HardwareValidated':False,'Files':[{'Path':p.relative_to(output).as_posix(),'Sha256':sha(p),'Bytes':p.stat().st_size} for p in files]}
+    project=json.loads((ROOT/'PROJECT.json').read_text(encoding='utf-8'))
+    files=sorted(files+[sums]);data={'Format':1,'ProtocolVersion':7,'Release':project.get('installer_revision',project['version']),'HardwareValidated':False,'Files':[{'Path':p.relative_to(output).as_posix(),'Sha256':sha(p),'Bytes':p.stat().st_size} for p in files]}
     manifest.write_text(json.dumps(data,indent=2)+'\n',encoding='utf-8',newline='\n')
     for name in ('base-rootfs.tar.gz','check-busybox','check-ld-musl-armhf.so.1'):
         if sha(output/'phoenix'/name)!=receipt['baseline_files_sha256']['usb-payload/phoenix/'+name]:raise ValueError('Runtime asset verification failed: '+name)

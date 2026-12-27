@@ -9,11 +9,13 @@ from initial_setup import InitialSetup
 
 class WelcomeTests(unittest.TestCase):
     def setUp(self):
+        test_frontend.isolate_viewing(self)
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.base=Path(self.temp.name);(self.base/'firstboot-pending').touch()
         self.process=Mock();self.process.poll.return_value=None
         self.launch=Mock(return_value=self.process)
         self.gate=InitialSetup(self.base,self.launch)
+        self.gate.stop=Mock()
     def state(self,**fields):
         (self.base/'setup-status.json').write_text(json.dumps(fields))
     def test_view_does_not_start_any_scan(self):

@@ -28,6 +28,7 @@ class FakeProcess:
 
 class Base(unittest.TestCase):
     def setUp(self):
+        test_frontend.isolate_viewing(self)
         for target in ('frontend.when', 'html_frontend.clock'):
             p = patch(target, lambda *a: 'MON 10 12:00')
             p.start(); self.addCleanup(p.stop)
@@ -702,7 +703,7 @@ class TimeshiftTests(Base):
         self.assertEqual(seen[1], ('/media/timeshift/live.ts', True, '/media/timeshift/live.nav',
                                    audio,
                                    {'PLAYER_START_MS': '18500', 'PLAYER_START_PAUSED': '1', 'PLAYER_PAUSE_AFTER_START': '1'}))
-        self.assertTrue(any(isinstance(x, tuple) and x[0] is True for x in seen[2:]))
+        self.assertFalse(any(isinstance(x, tuple) and x[0] is True for x in seen[2:]))
         self.assertEqual(seen[-1], 'buffer stopped')
         self.assertIsNone(self.c.live_mode)
         self.assertEqual(hf.PLAYER_AUDIO, [])
@@ -781,7 +782,7 @@ class TimeshiftTests(Base):
         self.assertEqual(seen[1], ('play', '/media/timeshift/live.ts', True, '/media/timeshift/live.nav',
                                    ['-audio', str(0x343), '-audio_type', 'ac3'],
                                    {'PLAYER_START_MS': '28500', 'PLAYER_START_PAUSED': '1', 'PLAYER_PAUSE_AFTER_START': '1'}))
-        self.assertEqual(decode, [False, True])         # decoders released before the player started
+        self.assertEqual(decode, [False])  # Stop keeps AV off behind the menu; capture survives.
         self.assertEqual(seen[-1], 'stopped')
         self.assertIsNone(self.c.live_source)
 

@@ -234,6 +234,19 @@ body.recording-selector #hints, body.recording-selector #pager { z-index: 11; }
 #scheduleTabs span.active { color: #f6eee6; background: #b8320b; border-bottom: 3px solid #f5b42a; }
 body.scheduled-page #list { top: 183px; }
 #setupChoices { display: none; margin: 18px 0; }
+#setup.error #setupChoices, #setup.running #setupChoices { display: block; }
+#infoPanel { display: none; position: absolute; left: 64px; right: 64px; top: 300px; padding: 24px;
+    white-space: pre-line; font-size: 25px; background: rgba(0,0,0,0.9); z-index: 12; }
+body.playback.overlay.no-video { background: #120b08; }
+body:not(.playback) #infoPanel, body.overlay #infoPanel { display: none !important; }
+#subtitleImage { display:none; position:absolute; left:0; top:0; width:1280px; height:720px; z-index:10; pointer-events:none; }
+#subtitleText { position:absolute; left:10%; right:10%; bottom:48px; white-space:pre-line; text-align:center;
+    color:#fff; font:44px/1.2 Arial,Helvetica,"DejaVu Sans",sans-serif; text-transform:none; z-index:11; pointer-events:none; }
+#subtitleText .captionLine { display:inline-block; max-width:100%; box-sizing:border-box; padding:3px 10px;
+    background:#000; white-space:pre-wrap; word-wrap:break-word; }
+#osd.show ~ #subtitleText { bottom:212px; }
+body:not(.playback) #subtitleText, body.overlay #subtitleText { display:none; }
+body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !important; }
 #setupChoices div { padding: 8px 16px; font-size: 24px; }
 #setupChoices div.selected { background: #b8320b; color: #f6eee6; }
 #setup.epg-choice #setupChoices { display: block; position: absolute; top: 210px; left: 0; width: 1100px; margin: 0; }
@@ -291,6 +304,9 @@ body.scheduled-page #list { top: 183px; }
   <div id="osdScrub"></div>
   <div id="osdTime"></div><div id="osdEnd"></div><div id="osdNext"></div></div>
 <div id="keys"></div>
+<div id="infoPanel"></div>
+<img id="subtitleImage" alt="Subtitles">
+<div id="subtitleText"></div>
 <div id="boot"><img id="bootLogo" src="/phoenix.png" width="140" height="137" alt="">
   <div id="bootText">Phoenix is starting</div><div id="bootNote"></div>
   <div id="bootTrack"><div id="bootFill"></div></div></div>
@@ -321,6 +337,7 @@ body.scheduled-page #list { top: 183px; }
     var MENU_KEYS = { 1073742338: 1, 36: 1 };   // stock KEY_MENU; Home for desktop preview
     var RED_KEYS = { 403: 1 };                  // stock KEY_RED: delete recordings or schedules
     var STOP_KEYS = { 413: 1 };
+    var TEXT_KEYS = { 230: 1, 115: 1, 459: 1, 460: 1, 84: 1 };
     var LIVE_PAUSE_KEYS = { 1073741994: 1, 13: 1, 40: 1, 37: 1, 412: 1, 19: 1, 179: 1, 415: 1 };
     var NAMES = { ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
                   Up: 'UP', Down: 'DOWN', Left: 'LEFT', Right: 'RIGHT', Enter: 'OK',
@@ -334,7 +351,9 @@ body.scheduled-page #list { top: 183px; }
                    'NETWORK CONFIGURATION': 'Network configuration', 'ETHERNET': 'Ethernet',
                    'WI-FI ADDRESS': 'Wi-Fi address', 'WI-FI': 'Wi-Fi network',
                    'EPG SOURCE': 'EPG source', 'EPG CHANNEL MAPPING': 'EPG channel mapping' };
-    var SUBTITLES = { home: 'What would you like to watch?', live: 'Select a channel to watch',
+    var SUBTITLES = { 'channels-enabled': 'Select which channels should be enabled',
+                      'channel-config': 'Manage channels and scanning', 'remote-control': 'Configure your remote',
+                      home: 'What would you like to watch?', live: 'Select a channel to watch',
                       guide: 'Select a channel to see what’s on', events: 'Select a programme to record',
                       recordings: 'Your recordings', scheduled: 'Upcoming recordings', confirm: '',
                       resume: 'Carry on where you left off?', settings: 'Choose a setting',
@@ -430,7 +449,7 @@ body.scheduled-page #list { top: 183px; }
             option.className = c === state.selected ? 'selected' : '';
             choices.appendChild(option);
         }
-        if (state.choices) { setText('setupCount', state.position + ' of ' + state.count); }
+        if (state.choices && state.count) { setText('setupCount', state.position + ' of ' + state.count); }
         var stages = ['configuring','sweep','capacity','discovery','mapping','icons','complete'];
         var labels = ['Configuring TV Headend','Multiplex scan','Checking reception','Finding channel names','Channel mapping','Finishing configuration'];
         var active = stages.indexOf(state.stage), steps = $('setupSteps');
@@ -476,6 +495,7 @@ body.scheduled-page #list { top: 183px; }
             (view.page === 'scheduled' ? ' scheduled-page' : ''));
         setText('bootNote', view.booting || '');
         document.documentElement.className = view.standby ? 'standby' : playClass;
+        if (view.overlay && !view.menu_video) { document.body.className += ' no-video'; }
         if (view.standby) { if (window.Guide) { window.Guide.hide(); } return; }
         if (view.setup) {
             if (window.Guide) { window.Guide.hide(); }
@@ -593,8 +613,30 @@ body.scheduled-page #list { top: 183px; }
         var h = Math.floor(seconds / 3600), m = Math.floor(seconds / 60) % 60, s = seconds % 60;
         return (h ? h + ':' + pad(m) : m) + ':' + pad(s);
     }
+    function renderCaptions(value) {
+        var target = $('subtitleText');
+        if (target._caption === value) { return; }
+        target._caption = value;
+        while (target.firstChild) { target.removeChild(target.firstChild); }
+        if (!value) { return; }
+        var lines = value.split('\n');
+        for (var line = 0; line < lines.length; line++) {
+            if (line) { target.appendChild(document.createElement('br')); }
+            if (!lines[line]) { continue; }
+            var box = document.createElement('span');
+            box.className = 'captionLine'; box.textContent = lines[line]; target.appendChild(box);
+        }
+    }
     function renderOsd(v) {
         var p = v.playing || {}, st = p.player, now = Date.now();
+        var subtitle = $('subtitleImage');
+        subtitle.style.display = p.subtitles && p.subtitle_bitmap ? 'block' : 'none';
+        renderCaptions(p.subtitles ? (p.subtitle_text || '') : '');
+        if (p.subtitle_text) { subtitle.style.display='none'; }
+        if (p.subtitles && p.subtitle_bitmap && subtitle._revision !== p.subtitle_revision) {
+            subtitle._revision = p.subtitle_revision;
+            subtitle.src = '/api/subtitle.png?revision=' + p.subtitle_revision;
+        }
         if (!wasPlayback) { osdUntil = now + 6000; wasTrick = false; }   // show on start
         var trick = !!st && (st.state !== 1 || st.rate !== 1000);
         if (wasTrick && !trick) { osdUntil = Math.max(osdUntil, now + 3000); }  // fade after resume
@@ -604,6 +646,14 @@ body.scheduled-page #list { top: 183px; }
             st.rate < 0 ? '◀◀  x' + (-st.rate / 1000) : '▶';
         if (p.osd !== lastOsd) { if (lastOsd !== null) { osdUntil = Math.max(osdUntil, now + 5000); } lastOsd = p.osd; }
         var prog = p.live && p.now ? p.now : null;
+        var panel = $('infoPanel'), details = p.diagnostics || {};
+        var description = (prog && (prog.description || prog.desc) || p.description || '').trim();
+        if (description === (prog ? prog.title : p.title)) { description = ''; }
+        panel.style.display = p.info_mode === 2 || (p.info_mode === 1 && description) ? 'block' : 'none';
+        panel.textContent = p.info_mode === 2 ? 'Channel diagnostics\n' +
+            'Frequency: ' + (details.frequency || 'Unavailable') + '\nBandwidth: ' + (details.bandwidth || 'Unavailable') +
+            '\nSignal strength: ' + (details.signal || 'Unavailable') + '\nSNR: ' + (details.snr || 'Unavailable') +
+            '\nStreams: ' + (details.streams || 'Unavailable') : description;
         setText('osdTitle', prog ? prog.title : (p.channel_name || p.title || ''));
         renderChannel(p);
         setIcon('osdIcon', p.live && p.icon || '', function (on) {
@@ -699,12 +749,15 @@ body.scheduled-page #list { top: 183px; }
         if (volumeSource !== lastVolumeSource) { lastVtick = 0; volUntil = 0; lastVolumeSource = volumeSource; }
         var osd = $('osd');
         if (!wasPlayback) { lastVtick = 0; volUntil = 0; }
-        var span = p.live ? (typeof p.buffer === 'number' ? p.buffer : 0) : (p.indexed ? dur : 0);
+        var end = p.live ? (typeof p.buffer === 'number' ? p.buffer : 0) : (p.indexed ? dur : 0);
+        var from = p.live ? Math.max(0, Math.min(p.buffer_from || 0, end)) : 0;
+        var span = end - from;
         if (st && typeof st.scrub === 'number' && st.scrub >= 0 && span > 0) {
-            var target = Math.min(st.scrub / 1000, span), x = Math.round(1152 * target / span);
+            var absolute = Math.max(from, Math.min(st.scrub / 1000, end));
+            var target = absolute - from, x = Math.round(1152 * target / span);
             $('osdTarget').style.left = x + 'px';
             $('osdScrub').style.left = 64 + Math.max(0, Math.min(1152 - 160, x - 80)) + 'px';
-            setText('osdScrub', (target >= pos ? '▶ ' : '◀ ') + hms(target));
+            setText('osdScrub', (absolute >= pos ? '▶ ' : '◀ ') + hms(target));
             setText('osdState', 'OK to play from here');
             osd.className = 'show scrub';
         }
@@ -783,6 +836,11 @@ body.scheduled-page #list { top: 183px; }
             return;
         }
         var overlay = !!(view && view.playback && view.overlay);
+        if (TEXT_KEYS[code] && view && view.playback && !overlay) {
+            event.preventDefault();
+            if (!event.repeat) { request('POST', '/api/subtitle', { toggle: 1 }, function (data) { if (data) { render(data); } }); }
+            return;
+        }
         if (RED_KEYS[code] && view && (!view.playback || overlay) &&
                 (view.page === 'recordings' || view.page === 'scheduled')) {
             event.preventDefault();

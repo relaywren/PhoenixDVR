@@ -8,6 +8,39 @@ namespace PhoenixSetup {
   static void Call(object obj,string name,params object[] args){obj.GetType().GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic).Invoke(obj,args);}
   static System.Collections.Generic.IEnumerable<Control> All(Control parent){foreach(Control c in parent.Controls){yield return c;foreach(var child in All(c))yield return child;}}
   public static void Run(Action<string,Action> test,Action<bool> assert){
+   test("Wi-Fi selection shows static settings and restores direct instructions when cleared",()=>{
+    using(var f=new MainForm(true)){
+     f.Show();f.Preview("ready");Application.DoEvents();
+     var checkbox=(CheckBox)Field(f,"noEthernet");assert(checkbox.Visible&&!checkbox.Checked);
+     checkbox.Checked=true;f.Preview("connect");Application.DoEvents();
+     assert(All(f).Any(c=>c.Text=="Use it to open the DVR's network settings on the TV."));
+     assert(All(f).Any(c=>c.Visible&&c.Text=="Disconnect any Ethernet cable from the DVR"));
+     assert(All(f).Any(c=>c.Visible&&c.Text=="Power on the DVR and wait for it to start up"));
+     assert(((Control)Field(f,"wifiSettingsStep")).Visible);
+     assert(((Control)Field(f,"wifiReconnect")).Visible);
+     assert(!((Control)Field(f,"connectArt")).Visible);
+     var settings=(Label)Field(f,"wifiSettings");var plan=(Learning.AddressPlan)Field(f,"wifiPlan");
+     assert(settings.Visible&&settings.Text.Contains(plan.Dvr.ToString())&&settings.Text.Contains(plan.Pc.ToString()));
+     assert(settings.Text.Contains("Gateway IP:")&&settings.Text.Contains("DNS Server 1:"));
+     var adapters=(ComboBox)Field(f,"ethernetAdapters");assert(((EthernetAdapter)adapters.SelectedItem).Wireless);
+     Call(f,"UpdateWifiSettings");assert(Object.ReferenceEquals(plan,Field(f,"wifiPlan")));
+     assert(Field(f,"automaticFlow")==null);
+     checkbox.Checked=false;Application.DoEvents();
+     assert(!settings.Visible&&!((Control)Field(f,"wifiReconnect")).Visible);
+     assert(((Control)Field(f,"connectArt")).Visible);
+     assert(All(f).Any(c=>c.Visible&&c.Text=="Plug the network cable from the DVR into this computer"));
+     f.Close();
+    }
+   });
+   test("Wi-Fi option does not alter the legacy installer",()=>{
+    using(var f=new MainForm(true)){
+     f.Show();((CheckBox)Field(f,"noEthernet")).Checked=true;f.UseLegacyInstaller();f.Preview("ready");Application.DoEvents();
+     assert(!((Control)Field(f,"noEthernet")).Visible);
+     assert(((Control)Field(f,"remoteRequirement")).Visible);
+     f.Preview("connect");assert(!((Control)Field(f,"wifiSettings")).Visible);
+     f.Close();
+    }
+   });
    test("Unified setup defaults to automatic and retains updater and legacy opt-in",()=>{
     using(var f=new MainForm(true)){
      f.Show();f.Preview("ready");Application.DoEvents();

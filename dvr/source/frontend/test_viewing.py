@@ -13,6 +13,7 @@ from test_frontend import CHANNEL, FakeAPI
 
 class ViewingTests(unittest.TestCase):
     def setUp(self):
+        test_frontend.isolate_viewing(self)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -74,13 +75,13 @@ class ViewingTests(unittest.TestCase):
         self.assertIsNotNone(re.fullmatch(conf['title'], event['title']))
         self.assertIsNone(re.fullmatch(conf['title'], 'A B + C?'))
 
-    def test_settings_toggle_persists_and_defaults_off(self):
-        self.menu.enter('settings')
+    def test_settings_toggle_persists_and_defaults_on(self):
+        self.menu.enter('timeshift-options')
         self.menu.selection = next(i for i, row in enumerate(self.menu.items) if row[1] == 'resume-channel')
-        self.assertIn('Off', self.menu.items[self.menu.selection][0])
+        self.assertTrue(self.menu.items[self.menu.selection][0].startswith('\u2713'))
         self.menu.command('OK')
-        self.assertIn('On', self.menu.items[self.menu.selection][0])
-        self.assertTrue(hf.native.ViewingSettings(self.menu.viewing.path).data['resume'])
+        self.assertFalse(self.menu.items[self.menu.selection][0].startswith('\u2713'))
+        self.assertFalse(hf.native.ViewingSettings(self.menu.viewing.path).data['resume'])
 
     def test_guide_main_menu_retains_live_session(self):
         self.watch()
@@ -99,7 +100,7 @@ class ViewingTests(unittest.TestCase):
         self.assertEqual(self.menu.page, 'home')
         self.assertFalse(self.c.interrupt.is_set())
 
-    def test_menu_idle_expires_but_picture_does_not(self):
+    def test_menu_idle_preserves_capture(self):
         self.watch()
         self.c.menu_activity = time.monotonic() - 601
         self.c.maintenance()
@@ -107,8 +108,8 @@ class ViewingTests(unittest.TestCase):
         self.c.guide_key()
         self.c.menu_activity = time.monotonic() - 601
         self.c.maintenance()
-        self.assertTrue(self.c.interrupt.is_set())
-        self.assertFalse(self.menu.viewing.data['live'])
+        self.assertFalse(self.c.interrupt.is_set())
+        self.assertTrue(self.menu.viewing.data['live'])
 
     def test_remote_activity_resets_idle_even_after_log_limit(self):
         self.watch()
@@ -183,7 +184,7 @@ class ViewingTests(unittest.TestCase):
         self.assertEqual(c.playing['channel'], CHANNEL)
 
     def test_disabled_resume_stays_on_menu(self):
-        self.menu.viewing.save(live=True, channel=CHANNEL)
+        self.menu.viewing.save(live=True, channel=CHANNEL, resume=False)
         c = hf.Controller(self.menu)
         c.maintenance()
         self.assertIsNone(c.pending)
