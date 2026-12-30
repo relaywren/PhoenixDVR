@@ -40,6 +40,49 @@ def bundle(path, files=None, signature=None):
 
 
 class UpdateTests(unittest.TestCase):
+    def test_publisher_rejects_filename_version_mismatch_before_creating_archive(self):
+        spec = importlib.util.spec_from_file_location('update_publisher', ROOT/'tools/package-update.py')
+        publisher = importlib.util.module_from_spec(spec); spec.loader.exec_module(publisher)
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            apps = directory/'apps.tar.gz'
+            archive(apps, {'data/native-frontend/version.txt': b'2026.12.27-build56\n',
+                           'data/native-frontend/frontend.py': b'code'})
+            runtime = directory/'runtime.tar.gz'
+            archive(runtime, {'runtime/payload/apps.tar.gz': apps.read_bytes()})
+            wrong = directory/'phoenix-update-2026-12-27-build55.tar.gz'
+            with self.assertRaisesRegex(ValueError, 'filename version'):
+                publisher.build(runtime, None, wrong)
+            self.assertFalse(wrong.exists())
+            correct = directory/'phoenix-update-2026-12-27-build56.tar.gz'
+            self.assertEqual(publisher.build(runtime, None, correct)['version'], '2026.12.27-build56')
+
+    def test_frontend_targets_remain_compatible_with_build50(self):
+        legacy = json.loads((ROOT/'tests/fixtures/update-build50-allowlist.json').read_text())
+        self.assertLessEqual(u.FRONTEND, set(legacy['frontend_files']))
+        self.assertFalse(u.allowed('data/native-frontend/subtitles.py'))
+        spec = importlib.util.spec_from_file_location('clean_update_targets', ROOT/'tools/package-clean-boot.py')
+        clean = importlib.util.module_from_spec(spec); spec.loader.exec_module(clean)
+        self.assertLessEqual(set(clean.FRONTEND), set(legacy['frontend_files']))
+
+    def test_publisher_includes_mapped_runtime_through_the_existing_core_script_target(self):
+        spec=importlib.util.spec_from_file_location('mapped_update_publisher',ROOT/'tools/package-update.py')
+        publisher=importlib.util.module_from_spec(spec);spec.loader.exec_module(publisher)
+        target='rootfs/usr/local/sbin/phoenix-stream-runtime.py'
+        content=(ROOT/'source/boot/rootfs/usr/local/sbin/phoenix-stream-runtime.py').read_bytes()
+        self.assertTrue(u.allowed(target))
+        self.assertFalse(u.allowed('data/native-frontend/stream_timeshift.py'))
+        with tempfile.TemporaryDirectory() as directory:
+            directory=Path(directory)
+            apps=directory/'apps.tar.gz';archive(apps,{'data/native-frontend/version.txt':b'test-release\n',
+                                                    'data/native-frontend/frontend.py':b'fixture\n'})
+            runtime=directory/'runtime.tar.gz'
+            archive(runtime,{'runtime/payload/apps.tar.gz':apps.read_bytes(),
+                             'runtime/project/source/boot/'+target:content})
+            update=directory/'update.tar.gz';publisher.build(runtime,None,update)
+            manifest,files=u.package(update,allow_unsigned=True)
+            self.assertEqual(files[target],content)
+
     def test_unsigned_needs_explicit_out_of_band_approval(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'update.tar.gz'; bundle(path)
@@ -226,6 +269,51 @@ class UpdateTests(unittest.TestCase):
                     self.assertTrue(all(call.args[0] == ['/usr/local/sbin/data-stop'] for call in commands.call_args_list))
             self.assertEqual((disk/'phoenix-user-system/root/lib/apk/db/installed').read_text(), 'user-packages')
 
+    def test_apply_uses_the_verified_package_shutdown_helper_from_private_ram(self):
+        class Reboot(BaseException): pass
+        with tempfile.TemporaryDirectory() as directory:
+            disk, active, store, live, path = self.fixture(directory)
+            write(live/'run/phoenix-root-mode','PHOENIX_DISK_ROOT_V1\n')
+            script = b'#!/bin/sh\necho shutdown-fixture\n'
+            bundle(path/'package.tar.gz', {'data/native-frontend/version.txt':b'test-release\n',
+                'data/native-frontend/frontend.py':b'new-code','rootfs/usr/local/sbin/data-stop':script})
+            state=u.read_state(path);state['package_sha256']=u.sha(path/'package.tar.gz');write(path/'state.json',json.dumps(state))
+            invoked=[]
+            def run(command, **kwargs):
+                self.assertEqual(command[0], '/bin/sh')
+                temporary=Path(command[1]);invoked.append(temporary)
+                self.assertTrue(temporary.is_relative_to(live/'run'))
+                if u.os.name == 'posix':self.assertEqual(temporary.parent.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(temporary.read_bytes(), script)
+                self.assertTrue(kwargs['check'])
+            with self.patches(disk, active, store, live):
+                u.stage(path)
+                with patch.object(u.subprocess,'run',side_effect=run),patch.object(u.os,'execv',side_effect=Reboot):
+                    with self.assertRaises(Reboot):u.apply(path)
+            self.assertEqual(len(invoked),1)
+            self.assertFalse(invoked[0].exists())
+            self.assertEqual((store/'recordings/show.ts').read_text(),'recording-media')
+
+    def test_changed_package_after_stage_cannot_run_a_shutdown_helper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            disk, active, store, live, path = self.fixture(directory)
+            with self.patches(disk, active, store, live):
+                u.stage(path)
+                with (path/'package.tar.gz').open('ab') as archive:archive.write(b'changed')
+                u.exchange.reset_mock()
+                with patch.object(u.subprocess,'run') as command:
+                    with self.assertRaisesRegex(ValueError,'changed since staging'):u.apply(path)
+                command.assert_not_called();u.exchange.assert_not_called()
+                self.assertEqual(u.read_state(path)['phase'],'ready')
+
+    def test_unsigned_shutdown_helper_still_needs_explicit_approval(self):
+        with tempfile.TemporaryDirectory() as directory:
+            disk, active, store, live, path = self.fixture(directory)
+            state=u.read_state(path);state['allow_unsigned']=False
+            with self.patches(disk, active, store, live):
+                with self.assertRaisesRegex(ValueError,'explicit user approval'):
+                    with u.shutdown_command(path,state):self.fail('Unverified shutdown was admitted')
+
 
     def test_exchange_failure_leaves_original_core_and_recordings_intact(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -262,6 +350,10 @@ class UpdateTests(unittest.TestCase):
             write(live/'data/native-frontend/version.txt', 'old-release')
             write(live/'run/nexus-display-status', 'SERVER_RUNNING')
             write(live/'run/nexus-tuner-manager.pid', '123')
+            # A failed optional backend update may already have restored stock.
+            # Core rollback must confirm the old healthy core in that case.
+            write(live/'usr/local/sbin/phoenix-tvheadend-package.json', '{"runtime_version":"patched-backend"}')
+            write(live/'run/phoenix-package-status', 'PACKAGE_UPDATE_FAILED')
             response = Mock()
             response.__enter__ = Mock(return_value=response)
             response.__exit__ = Mock(return_value=False)
@@ -294,6 +386,29 @@ class UpdateTests(unittest.TestCase):
                 result = u.status(path)
                 self.assertEqual(result['phase'], 'rollback-awaiting-reboot')
                 self.assertIn('manual recovery', result['health'])
+
+    def test_optional_backend_must_be_healthy_before_new_core_confirmation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            disk, active, store, live, path = self.fixture(directory)
+            write(active/'update-release.json', json.dumps({'session': 'a'*32}))
+            write(path/'state.json', json.dumps({'session': 'a'*32, 'phase': 'awaiting-reboot',
+                'activation_boot_id': 'before', 'expected_version': 'new-release'}))
+            write(live/'proc/sys/kernel/random/boot_id', 'after')
+            write(live/'data/native-frontend/version.txt', 'new-release')
+            write(live/'run/nexus-display-status', 'SERVER_RUNNING')
+            write(live/'run/nexus-tuner-manager.pid', '123')
+            write(live/'usr/local/sbin/phoenix-tvheadend-package.json', '{"runtime_version":"patched-backend"}')
+            response = Mock(); response.__enter__ = Mock(return_value=response)
+            response.__exit__ = Mock(return_value=False); response.read.return_value = b'{"page":"home","rows":[]}'
+            opener = Mock(); opener.open.return_value = response
+            with self.patches(disk, active, store, live), patch.object(u, 'api', return_value={'sw_version':'stock'}) as api, \
+                 patch.object(u.urllib.request, 'build_opener', return_value=opener), patch.object(u.os, 'kill'):
+                self.assertIn('needs recovery', u.status(path)['health'])
+                api.return_value = {'sw_version': 'patched-backend'}
+                write(live/'run/phoenix-package-status', 'PACKAGE_UPDATE_FAILED')
+                self.assertNotEqual(u.status(path)['phase'], 'confirmed')
+                (live/'run/phoenix-package-status').unlink()
+                self.assertEqual(u.status(path)['phase'], 'confirmed')
 
 
 

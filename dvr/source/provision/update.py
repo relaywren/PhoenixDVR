@@ -3,6 +3,7 @@
 import argparse
 import base64
 import ctypes
+import contextlib
 import hashlib
 import io
 import json
@@ -16,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -29,7 +31,7 @@ LOG = Path('/var/log')
 LOCK = Path('/run/phoenix-update.lock')
 MAX_PACKAGE = 512 * 1024 * 1024
 FRONTEND = {'browser.py', 'initial_setup.py', 'frontend.py', 'html_frontend.py', 'epg_settings.py', 'wifi_settings.py', 'network_settings.py', 'update_settings.py', 'xmltv.py', 'version.txt',
-            'guide.py', 'guide.js', 'guide.css', 'menu.html', 'control.sh', 'html-control.sh', 'phoenix.png', 'subtitles.py'}
+            'guide.py', 'guide.js', 'guide.css', 'menu.html', 'control.sh', 'html-control.sh', 'phoenix.png'}
 MANAGER = {'autostart.sh', 'control.sh', 'launch.sh', 'sweep.py', 'capacity.py'}
 
 
@@ -404,6 +406,28 @@ def snapshot_settings(path):
     shutil.copytree(STORE/'tvheadend/config', backup/'tvheadend-config', symlinks=True)
 
 
+@contextlib.contextmanager
+def shutdown_command(path, state):
+    """Use the authenticated incoming stop helper so older cores can upgrade."""
+    archive = path/'package.tar.gz'
+    if sha(archive) != state['package_sha256']:
+        raise ValueError('Update package changed since staging')
+    _, files = package(archive, allow_unsigned=state.get('allow_unsigned', False))
+    source = files.get('rootfs/usr/local/sbin/data-stop')
+    if source is None:
+        yield ['/usr/local/sbin/data-stop']
+        return
+    if len(source) > 65536 or not source.startswith(b'#!/bin/sh\n'):
+        raise ValueError('Invalid shutdown helper in update')
+    ram = LIVE/'run'
+    ram.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='phoenix-update-stop-', dir=ram) as folder:
+        script = Path(folder)/'data-stop'
+        script.write_bytes(source); script.chmod(0o700)
+        print('UPDATE_SHUTDOWN_PACKAGE_HELPER', flush=True)
+        yield ['/bin/sh', str(script)]
+
+
 def apply(path, rollback=False):
     state = read_state(path)
     if environment() != state['device']: raise ValueError('Device identity changed')
@@ -426,11 +450,12 @@ def apply(path, rollback=False):
     expected_version = (path/'core/data/native-frontend/version.txt').read_text().strip()
     if not re.fullmatch(r'[A-Za-z0-9._-]{1,80}', expected_version):
         raise ValueError('Invalid target version')
-    save_state(path, state, 'stopping', rollback=rollback,
-               activation_boot_id=(LIVE/'proc/sys/kernel/random/boot_id').read_text().strip(),
-               expected_version=expected_version, rollback_confirmed=False)
-    os.chdir('/')
-    subprocess.run(['/usr/local/sbin/data-stop'], check=True)
+    with shutdown_command(path, state) as command:
+        save_state(path, state, 'stopping', rollback=rollback,
+                   activation_boot_id=(LIVE/'proc/sys/kernel/random/boot_id').read_text().strip(),
+                   expected_version=expected_version, rollback_confirmed=False)
+        os.chdir('/')
+        subprocess.run(command, check=True)
     mount_after_stop()
     if rollback:
         refresh_rollback_identity(path)
@@ -462,7 +487,12 @@ def status(path):
             return state
         if (LIVE/'proc/sys/kernel/random/boot_id').read_text().strip() != activation_boot:
             try:
-                api('serverinfo')
+                backend = api('serverinfo')
+                system_package = LIVE/'usr/local/sbin/phoenix-tvheadend-package.json'
+                if system_package.is_file() and not rollback:
+                    desired = json.loads(system_package.read_text())
+                    if (LIVE/'run/phoenix-package-status').exists() or backend.get('sw_version') != desired['runtime_version']:
+                        raise ValueError('TVHeadend package update needs recovery; previous backend remains available')
                 with urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:9993/api/view', timeout=5) as response:
                     view = json.loads(response.read(262144))
                 if not isinstance(view.get('page'), str) or view['page'] == 'setup' or not isinstance(view.get('rows'), list):
@@ -477,7 +507,7 @@ def status(path):
                 state.pop('health', None)
                 save_state(path, state, 'rolled-back' if rollback else 'confirmed',
                            rollback_confirmed=rollback, running_version=state['expected_version'])
-            except (OSError, ValueError): state['health'] = 'Waiting for Phoenix UI and Tvheadend'
+            except (OSError, ValueError) as error: state['health'] = 'Waiting for Phoenix UI and Tvheadend: '+str(error)
     return state
 
 

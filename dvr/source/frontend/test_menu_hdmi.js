@@ -31,11 +31,12 @@ class Request {
         this.status = 200; this.readyState = 4; this.responseText = JSON.stringify(state); this.onreadystatechange();
     }
 }
+element('brand').appendChild(new Element());
 const source = [...fs.readFileSync(path.join(__dirname, 'menu.html'), 'utf8').matchAll(/<script>([\s\S]*?)<\/script>/g)]
     .map(match => match[1]).join('\n');
 vm.runInNewContext(source, { document: { getElementById: element, createElement: () => new Element(),
     body: new Element(), documentElement: new Element(), addEventListener: (event, callback) => { if (event === 'keydown') keydown = callback; } },
-    window: { setInterval() {} }, XMLHttpRequest: Request, Date, console });
+    window: { setInterval() {}, setTimeout: () => 1, clearTimeout() {} }, XMLHttpRequest: Request, Date, console });
 const press = code => keydown({ keyCode: code, repeat: false, preventDefault() {} });
 press(40);
 assert.equal(element('metaStatus').textContent, 'Volume controlled by TV in this mode');

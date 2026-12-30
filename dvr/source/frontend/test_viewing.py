@@ -128,7 +128,8 @@ class ViewingTests(unittest.TestCase):
         self.assertTrue(self.menu.viewing.data['live'])
         self.c.maintenance()
         self.assertIsNone(self.c.pending)
-        self.c.power()
+        with patch.object(hf.time, 'monotonic', return_value=self.c.power_key_at + hf.POWER_QUIET_SECONDS):
+            self.c.power()
         self.c.maintenance()
         self.assertEqual(self.c.playing['channel'], CHANNEL)
         self.c.finish_playback(preserve_viewing=True)
@@ -144,7 +145,8 @@ class ViewingTests(unittest.TestCase):
         self.c._begin('/dvrfile/' + 'b' * 32, {}, False)
         self.c.power()
         self.c.finish_playback()
-        self.c.power()
+        with patch.object(hf.time, 'monotonic', return_value=self.c.power_key_at + hf.POWER_QUIET_SECONDS):
+            self.c.power()
         self.c.maintenance()
         self.assertIsNone(self.c.pending)
         self.assertFalse(self.menu.viewing.data['live'])

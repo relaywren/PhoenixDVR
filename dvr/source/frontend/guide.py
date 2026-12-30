@@ -122,7 +122,7 @@ class Guide:
             subtitle = clean(e.get('subtitle'), 80)
             grouped.setdefault(uuid, []).append({
                 'id': eid, 'start': s, 'stop': t, 'title': clean(e.get('title'), 80) or 'Untitled',
-                'episode': ' Â· '.join(x for x in (episode, subtitle) if x and x != clean(e.get('title'), 80)),
+                'episode': ' · '.join(x for x in (episode, subtitle) if x and x != clean(e.get('title'), 80)),
                 'desc': clean(e.get('summary') or e.get('description'), 400),
                 'image': image(e.get('image')),
                 'rec': bool(e.get('dvrUuid')) and str(e.get('dvrState', '')) not in ('', 'missed')})

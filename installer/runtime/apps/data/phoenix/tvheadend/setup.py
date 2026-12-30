@@ -18,7 +18,7 @@ Phases:
              3. each mux's playlist "service name" is cleared, so channel names come
                 from the broadcast (SDT), not from the mux name
              4. scan, wait until the service count settles, map all services
-             5. apply logos from channel-icons.tsv by channel name
+             5. hide audio-only channels and apply logos by channel name
              Uses /mnt/recording-disk/phoenix-pvr/settings/frontend.json and removes
              /mnt/recording-disk/phoenix-pvr/settings/firstboot-pending on success.
 
@@ -290,6 +290,37 @@ def set_channel_service_names(api, net_uuid):
     return expected
 
 
+def audio_only_service(service):
+    """Use Tvheadend's service classification, never a channel name or number."""
+    return str(service.get('dvb_servicetype', '')).strip() == '2' or service.get('ctype') == 'Radio'
+
+
+def hide_audio_only_channels(api, net_uuid, dry_run=False):
+    """Disable mapped radio channels; preserve TV, mixed/unknown links and other networks."""
+    mux_ids = {mux['uuid'] for mux in muxes_of(api, net_uuid)}
+    services = {service['uuid']: service for service in api.grid('mpegts/service/grid')}
+    managed = {uuid for uuid, service in services.items() if service.get('multiplex_uuid') in mux_ids}
+    hidden = []
+    for channel in api.grid('channel/grid', all=1):
+        links = channel.get('services') or []
+        if (not channel.get('enabled', True) or not links or
+                not all(isinstance(uuid, str) and uuid in services for uuid in links) or
+                not any(uuid in managed for uuid in links) or
+                not all(audio_only_service(services[uuid]) for uuid in links)):
+            continue
+        hidden.append(channel)
+    if dry_run:
+        return hidden
+    for channel in hidden:
+        api.call('idnode/save', node={'uuid': channel['uuid'], 'enabled': False})
+    if hidden:
+        actual = {channel['uuid']: channel for channel in api.grid('channel/grid', all=1)}
+        if any(actual.get(channel['uuid'], {}).get('enabled', True) for channel in hidden):
+            raise RuntimeError('Audio-only channels were not hidden correctly')
+    log('AUDIO_ONLY_CHANNELS_HIDDEN', len(hidden))
+    return hidden
+
+
 def apply_icons(api):
     if not ICONS.exists():
         log('NO_ICON_FILE', ICONS)
@@ -339,12 +370,15 @@ def finish_setup(api, net, partial=False):
     log('MAPPED', mapped)
     report('mapping', message='Setting channel names from broadcast services…')
     set_channel_service_names(api, net['uuid'])
+    report('mapping', message='Hiding audio-only channels…')
+    hidden = hide_audio_only_channels(api, net['uuid'])
+    mapped = max(0, mapped - len(hidden))
     report('icons', message='Applying channel icons…')
     apply_icons(api)
     # Persist success before removing the pending marker. A completion screen is
     # acknowledged separately by the user, including after a reboot.
     report('complete', state='complete', current=mapped, total=mapped,
-           mapped_count=mapped, message='Configuration is complete !')
+           mapped_count=mapped, hidden_audio_only_count=len(hidden), message='Configuration is complete !')
     PENDING.unlink(missing_ok=True)
     log('FIRSTBOOT_COMPLETE')
 

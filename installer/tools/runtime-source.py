@@ -130,7 +130,7 @@ def export(archive,output):
   target=output/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
  return {'source_files':len(files),'images_included':False}
 
-def repack(archive,output,source=None,native=None):
+def repack(archive,output,source=None,native=None,system_bundle=None):
  if Path(archive).resolve()==Path(output).resolve():raise ValueError('Do not overwrite the original runtime input')
  root,original,modes=read_package(archive);files=clean(original);app_overrides={}
  if source and Path(source).is_dir():
@@ -142,6 +142,10 @@ def repack(archive,output,source=None,native=None):
    if name.startswith('apps/'):app_overrides[name.removeprefix('apps/')]=path.read_bytes()
    else:files[name]=path.read_bytes()
  expected=json.loads(files['MANIFEST.json']).get('native',{})
+ if system_bundle:files['payload/system.tar.gz']=Path(system_bundle).read_bytes()
+ system_sha=json.loads(files['MANIFEST.json']).get('system_payload_sha256')
+ if system_sha and hashlib.sha256(files.get('payload/system.tar.gz',b'')).hexdigest()!=system_sha:
+  raise ValueError('System package bundle differs from runtime manifest')
  if 'payload/apps.tar.gz' in files:
   files['payload/apps.tar.gz']=pack_apps(original['payload/apps.tar.gz'],app_overrides,native,expected)
   assembled=app_members(files['payload/apps.tar.gz'])[0]
@@ -161,5 +165,5 @@ def repack(archive,output,source=None,native=None):
  return {'files':len(files),'compiled_binaries_unchanged':not bool(native),'native_inputs_verified':bool(native),'application_sources_prepared':True,'archive_metadata_normalized':True}
 
 if __name__=='__main__':
- parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--archive',type=Path,required=True);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--repack',action='store_true');parser.add_argument('--source',type=Path);parser.add_argument('--native-dir',type=Path)
- args=parser.parse_args();print(json.dumps(repack(args.archive,args.output,args.source,args.native_dir) if args.repack else export(args.archive,args.output),indent=2))
+ parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--archive',type=Path,required=True);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--repack',action='store_true');parser.add_argument('--source',type=Path);parser.add_argument('--native-dir',type=Path);parser.add_argument('--system-bundle',type=Path)
+ args=parser.parse_args();print(json.dumps(repack(args.archive,args.output,args.source,args.native_dir,args.system_bundle) if args.repack else export(args.archive,args.output),indent=2))

@@ -11,7 +11,8 @@ def resolve(path):
 def import_assets(archive,output,receipt):
  output=Path(output);data={}
  with zipfile.ZipFile(archive) as source:
-  for name in ASSETS:
+  assets=ASSETS+tuple(name for name in ('boot-splash.raw','storage-tools.tar.gz') if 'usb-payload/phoenix/'+name in receipt['baseline_files_sha256'])
+  for name in assets:
    relative='usb-payload/phoenix/'+name
    matches=[item for item in source.infolist() if item.filename==relative or item.filename.endswith('/'+relative)]
    if len(matches)!=1:raise ValueError('Missing or ambiguous runtime asset: '+name)

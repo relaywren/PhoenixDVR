@@ -48,6 +48,29 @@ class BatchTests(unittest.TestCase):
         self.menu.command('OK')
         self.assertTrue(self.menu.items[0][0].startswith('\u2610'))
 
+    def test_channel_toggle_invalidates_cached_guide_windows_and_events(self):
+        guide = self.controller.guide
+        guide.channels = [{'uuid':test_frontend.CHANNEL}]
+        guide.windows[0] = (0, {'channels':guide.channels})
+        guide.events[(test_frontend.CHANNEL, 1)] = {'eventId':1}
+        self.controller._channel_changed(test_frontend.CHANNEL, False)
+        self.assertIsNone(guide.channels)
+        self.assertEqual(guide.windows, {})
+        self.assertEqual(guide.events, {})
+
+    def test_setup_action_refreshes_channel_and_guide_caches(self):
+        controller = self.controller
+        controller.setup = Mock()
+        controller.setup.view.return_value = {'state':'complete'}
+        controller.guide.channels = [{'uuid':'old channel'}]
+        controller.guide.windows[0] = (0, {'channels':controller.guide.channels})
+        controller.programmes['old channel'] = []
+        controller.command(controller.revision, 'OK')
+        controller.setup.action.assert_called_once_with('OK')
+        self.assertIsNone(controller.guide.channels)
+        self.assertEqual(controller.guide.windows, {})
+        self.assertEqual(controller.programmes, {})
+
     def test_channel_configuration_includes_disabled_channels_across_pages_and_after_toggling(self):
         channels=[{'uuid':format(i+1,'032x'),'number':i+1,'name':'Channel '+str(i+1),
                    'enabled':i%2==0} for i in range(201)]
@@ -114,16 +137,113 @@ class BatchTests(unittest.TestCase):
         self.assertIsNone(c.menu.viewing.data['channel'])
 
     def test_volume_learning_debounces_repeats_and_requires_save(self):
-        path=self.root/'ir.log';path.write_text('PLAYER_IR CODE=abcd1234\nPLAYER_IR CODE=abcd1234\nPLAYER_IR CODE=abcd5678\n')
+        path=self.root/'ir.log';path.write_text('',encoding='utf-8')
+        self.watch()
         c=self.controller;c.volume_test={'state':'listening','codes':[],
             'offsets':{str(path):0},'deadline':time.monotonic()+10}
         keys=self.root/'volume-keys';keys.write_text('11111111,22222222,33333333\n')
-        with patch.object(hf,'VOLUME_KEYS',keys),patch.object(hf,'sync_volume_keys') as sync:
+        root=self.root/'player-root'
+        (root/'opt/frontend').mkdir(parents=True)
+        (root/'opt/frontend/phoenix-player').touch()
+        def press(*codes):
+            with path.open('a',encoding='utf-8') as log:
+                for code in codes:log.write('LIVE_IR CODE='+code+'\n')
             c._volume_tick()
+        with patch.object(hf,'VOLUME_KEYS',keys),patch.object(hf,'ROOT',root):
+            self.assertEqual(c._view()['playing']['notice'],'Press Volume UP')
+            press('ABCD1234','abcd1234')
+            self.assertEqual(c._view()['playing']['notice'],'Press Volume DOWN')
+            press('abcd5678','abcd5678')
             self.assertEqual(c.volume_test['codes'],['abcd1234','abcd5678'])
+            self.assertEqual(c.volume_test['state'],'listening')
+            self.assertFalse(c.interrupt.is_set())
+            self.assertEqual(c._view()['playing']['notice'],'Press MUTE')
+            with self.assertRaises(ValueError):c._configure_volume('save')
+            press('abcd1234','abcd5678')   # already learned buttons cannot stand in for Mute
+            self.assertEqual(c.volume_test['state'],'listening')
+            press('abcd9abc')
+            self.assertEqual(c.volume_test['state'],'confirmed')
+            self.assertTrue(c.interrupt.is_set())
             self.assertEqual(keys.read_text(),'11111111,22222222,33333333\n')
             c._configure_volume('save')
-            self.assertEqual(keys.read_text(),'abcd1234,abcd5678,33333333\n');sync.assert_called_once()
+            self.assertEqual(keys.read_text(),'abcd1234,abcd5678,abcd9abc\n')
+            self.assertEqual((root/'tmp/volume-keys').read_text(),keys.read_text())
+            with patch.object(hf.subprocess,'Popen') as launch,patch.dict(hf.PLAYER_EXTRA_ENV,{},clear=True):
+                hf.player_launcher('/media/recordings/example.ts',False,'/media/index/example.nav')
+            self.assertEqual(launch.call_args.kwargs['env']['PLAYER_VOLUME_KEYS'],'abcd1234,abcd5678,abcd9abc')
+
+    def test_volume_learning_without_mute_times_out_without_changing_mapping(self):
+        path=self.root/'ir.log';path.write_text('PLAYER_IR CODE=abcd1234\nPLAYER_IR CODE=abcd5678\n')
+        c=self.controller;c.volume_test={'state':'listening','codes':[],
+            'offsets':{str(path):0},'deadline':time.monotonic()-1}
+        keys=self.root/'volume-keys';original='11111111,22222222,33333333\n';keys.write_text(original)
+        with patch.object(hf,'VOLUME_KEYS',keys):
+            c._volume_tick()
+            self.assertEqual(c.volume_test['state'],'error')
+            self.assertIn('three different buttons',self.menu.message)
+            self.assertNotIn('save',[row[1] for row in self.menu.items])
+            with self.assertRaises(ValueError):c._configure_volume('save')
+            c._configure_volume('cancel')
+            self.assertEqual(keys.read_text(),original)
+            self.assertIsNone(c.volume_test)
+
+    def test_volume_setup_instructions_include_mute(self):
+        self.menu.enter('volume-config')
+        self.assertLess(self.menu.message.index('Volume UP'),self.menu.message.index('Volume DOWN'))
+        self.assertLess(self.menu.message.index('Volume DOWN'),self.menu.message.index('MUTE'))
+
+    def test_volume_test_unmutes_after_receiver_exit_without_changing_level(self):
+        c=self.controller
+        state=self.root/'tmp/player-volume';state.parent.mkdir()
+        for level in (0,9,20):
+            self.watch();c.volume_unmute_pending=True
+            c.volume_test={'state':'confirmed','codes':['11111111','22222222','33333333']}
+            state.write_text(str(level)+' 1\n')
+            with patch.object(hf,'ROOT',self.root):c.finish_playback()
+            self.assertEqual(state.read_text(),str(level)+' 0\n')
+            self.assertFalse(c.volume_unmute_pending)
+
+    def test_cancel_waits_for_receiver_exit_before_unmuting(self):
+        self.watch();c=self.controller;c.volume_unmute_pending=True
+        c.volume_test={'state':'confirmed','codes':['11111111','22222222','33333333']}
+        state=self.root/'tmp/player-volume';state.parent.mkdir();state.write_text('12 1\n')
+        with patch.object(hf,'ROOT',self.root):
+            c._configure_volume('cancel')
+            self.assertEqual(state.read_text(),'12 1\n')
+            self.assertTrue(c.interrupt.is_set())
+            c.finish_playback()
+        self.assertEqual(state.read_text(),'12 0\n')
+
+    def test_normal_playback_finish_keeps_user_mute(self):
+        self.watch();state=self.root/'tmp/player-volume';state.parent.mkdir();state.write_text('9 1\n')
+        with patch.object(hf,'ROOT',self.root):self.controller.finish_playback()
+        self.assertEqual(state.read_text(),'9 1\n')
+
+    def test_volume_unmute_refuses_invalid_state_and_reports_failure(self):
+        c=self.controller;c.volume_unmute_pending=True
+        state=self.root/'tmp/player-volume';state.parent.mkdir();state.write_text('invalid\n')
+        with patch.object(hf,'ROOT',self.root):c.finish_playback()
+        self.assertEqual(state.read_text(),'invalid\n')
+        self.assertTrue(c.volume_unmute_pending)
+        self.assertIn('Could not restore unmuted audio',self.menu.message)
+
+    def test_begin_volume_test_arms_audio_cleanup(self):
+        with patch.object(self.controller,'_player_env'):
+            self.controller._configure_volume('begin')
+        self.assertTrue(self.controller.volume_unmute_pending)
+
+    def test_retry_rearms_audio_cleanup_for_the_next_test(self):
+        self.watch();c=self.controller;c.volume_unmute_pending=True
+        state=self.root/'tmp/player-volume';state.parent.mkdir();state.write_text('8 1\n')
+        with patch.object(hf,'ROOT',self.root),patch.object(c,'_player_env'):
+            c._configure_volume('begin')
+            c.finish_playback()
+            self.assertEqual(state.read_text(),'8 0\n')
+            self.assertTrue(c.volume_unmute_pending)
+            state.write_text('8 1\n')
+            c.next_play=None;c.volume_test['state']='confirmed'
+            c.finish_playback()
+        self.assertEqual(state.read_text(),'8 0\n')
 
     def test_volume_learning_navigation_key_is_rejected(self):
         path=self.root/'ir.log';path.write_text('PLAYER_IR CODE=c7384664\n')

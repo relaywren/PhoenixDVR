@@ -1,6 +1,8 @@
 import hashlib
 import json
 import importlib.util
+import io
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -24,15 +26,19 @@ class ReleaseMetadataTests(unittest.TestCase):
    root=Path(directory)/'project';root.mkdir();installer=Path(directory)/'installer.zip'
    names=['base-rootfs.tar.gz', 'clean-boot-package.tar.gz'];receipt={'installer_assets_sha256':{'usb-payload/phoenix/'+n:'0'*64 for n in names}}
    original=json.dumps(receipt).encode();(root/'INPUTS.json').write_bytes(original)
+   runtime=io.BytesIO()
+   with tarfile.open(fileobj=runtime,mode='w:gz') as bundle:
+    member=tarfile.TarInfo('runtime/MANIFEST.json');member.size=2;bundle.addfile(member,io.BytesIO(b'{}'))
+   assets={'base-rootfs.tar.gz':b'final base-rootfs.tar.gz','clean-boot-package.tar.gz':runtime.getvalue()}
    with zipfile.ZipFile(installer,'w') as z:
-    for n in names:z.writestr('usb-payload/phoenix/'+n,('final '+n).encode())
+    for n in names:z.writestr('usb-payload/phoenix/'+n,assets[n])
    with self.assertRaisesRegex(ValueError,'companion installer'):export.create(root,Path(directory)/'unbound.zip')
    self.assertFalse((Path(directory)/'unbound.zip').exists())
    output=Path(directory)/'source.zip';export.create(root,output,installer=installer)
    self.assertEqual((root/'INPUTS.json').read_bytes(),original)
    with zipfile.ZipFile(output) as z:
     pinned=json.loads(z.read('INPUTS.json'))['installer_assets_sha256']
-    for n in names:self.assertEqual(pinned['usb-payload/phoenix/'+n],hashlib.sha256(('final '+n).encode()).hexdigest())
+    for n in names:self.assertEqual(pinned['usb-payload/phoenix/'+n],hashlib.sha256(assets[n]).hexdigest())
     for line in z.read('SHA256SUMS').decode().splitlines():
      digest,name=line.split(None,1);self.assertEqual(digest,hashlib.sha256(z.read(name)).hexdigest())
    with zipfile.ZipFile(installer,'w') as z:z.writestr('unrelated',b'no assets')

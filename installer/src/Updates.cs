@@ -109,7 +109,7 @@ namespace PhoenixSetup {
  public sealed class UpdatePanel:FlowLayoutPanel {
   readonly TextBox address=new TextBox{Width=420},key=new TextBox{Width=690},password=new TextBox{Width=420,UseSystemPasswordChar=true,MaxLength=256},package=new TextBox{Width=690},publisher=new TextBox{Width=690};
   readonly Label hint=new Label{AutoSize=true,MaximumSize=new Size(800,0)},summary=new Label{AutoSize=true,MaximumSize=new Size(800,0)};
-  readonly Button stage=new Button{Text="Connect and stage update",AutoSize=true},apply=new Button{Text="Apply staged update…",AutoSize=true,Enabled=false},check=new Button{Text="Check update status",AutoSize=true},rollback=new Button{Text="Roll back previous core…",AutoSize=true,Enabled=false};
+  readonly Button stage=new Button{Text="Connect and stage update",AutoSize=true},apply=new Button{Text="Apply staged update…",AutoSize=true,Enabled=false},check=new Button{Text="Check update status",AutoSize=true},rollback=new Button{Text="Roll back previous core…",AutoSize=true,Enabled=false},splash=new Button{Text="Put back the original start-up picture…",AutoSize=true};
   readonly Action<Func<CancellationToken,Task>> run;readonly Action<string> progress;readonly string folder;readonly bool demo;
   UpdateRecord record=new UpdateRecord();string expectedFingerprint,lastPhase;
   // Simple view shows address, password and one Update button; Advanced view shows every original control.
@@ -130,9 +130,9 @@ namespace PhoenixSetup {
    Advanced(new Label{Text="SSH private key (optional)",AutoSize=true});advancedRows.Add(Browse(key,"Choose SSH key…","All files|*.*"));
    packageLabel=new Label{Text="Phoenix update file (.tar.gz)",AutoSize=true,Font=new Font("Segoe UI Semibold",10),Margin=new Padding(3,10,3,0)};Add(packageLabel);packageRow=Browse(package,"Choose update file…","Phoenix update|*.tar.gz|All files|*.*");
    Advanced(new Label{Text="Custom publisher public key (optional; leave blank for Phoenix releases)",AutoSize=true});advancedRows.Add(Browse(publisher,"Choose publisher key…","Publisher key|*.json|All files|*.*"));
-   var row=new FlowLayoutPanel{AutoSize=true};foreach(var button in new[]{stage,apply,check,rollback})row.Controls.Add(button);Advanced(row);Simple(easy);Add(summary);
+   var row=new FlowLayoutPanel{AutoSize=true};foreach(var button in new[]{stage,apply,check,rollback})row.Controls.Add(button);Advanced(row);var splashRow=new FlowLayoutPanel{AutoSize=true};splashRow.Controls.Add(splash);Advanced(splashRow);Simple(easy);Add(summary);
    stage.Click+=(s,e)=>run(Stage);apply.Click+=(s,e)=>run(t=>Activate(t,false));check.Click+=(s,e)=>run(Check);rollback.Click+=(s,e)=>run(t=>Activate(t,true));
-   easy.Click+=(s,e)=>run(EasyUpdate);
+   easy.Click+=(s,e)=>run(EasyUpdate);splash.Click+=(s,e)=>run(RestoreSplash);
    if(!demo)Infer();SetSimple(true);
   }
   void Simple(Control c){simpleRows.Add(c);Add(c);}
@@ -207,6 +207,23 @@ namespace PhoenixSetup {
     await Command(ssh,"uploaded");progress("Verifying and staging the new core. It continues if the PC disconnects.");ShowState(await Command(ssh,"stage"));
     var until=DateTime.UtcNow.AddMinutes(30);while(DateTime.UtcNow<until){await Task.Delay(3000,token);var state=await Command(ssh,"status");ShowState(state);if(state.ContainsKey("failure"))throw new IOException(Convert.ToString(state["failure"]));if(Convert.ToString(state["phase"])=="ready"){var recordings=await Command(ssh,"recordings");if(!Convert.ToBoolean(recordings["can_apply"]))summary.Text+="\nA recording is active or starts within five minutes. Apply later.";return;}}
     throw new TimeoutException("Staging is still running. Use Check update status to reconnect.");
+   }
+  }
+  // Uninstall step for the boot splash: the RAM-only helper copies the original picture
+  // (kept untouched on the DVR's second picture partition) back over the Phoenix one.
+  async Task RestoreSplash(CancellationToken token){
+   if(MessageBox.Show(this,"Put the DVR's original start-up picture back?\n\nPhoenix keeps working. Only the picture shown while the DVR starts changes.","Start-up picture",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+   byte[] helper=SetupScripts.Load("boot_splash.py",ScriptHashes.BootSplash);
+   using(var ssh=await Connect(token)){
+    string dir="/run/phoenix-splash-"+Guid.NewGuid().ToString("N");
+    string output=await Task.Run(()=>{
+     ssh.Execute("umask 077; mkdir -p "+dir+" && chmod 700 "+dir);
+     try{using(var input=new MemoryStream(helper))ssh.Execute("umask 077; cat > "+dir+"/boot_splash.py",input);return ssh.Execute("cd / && python3 -I "+dir+"/boot_splash.py restore",null,120);}
+     finally{try{ssh.Execute("rm -rf "+dir);}catch(IOException){}}
+    });
+    var lines=output.Trim().Split('\n');var result=Json.Read<Dictionary<string,object>>(lines[lines.Length-1]);
+    summary.Text=Convert.ToString(result["message"])+".";progress(summary.Text);
+    if(!Convert.ToBoolean(result["ok"]))throw new IOException(summary.Text);
    }
   }
   async Task Check(CancellationToken token){using(var ssh=await Connect(token)){await Bootstrap(ssh);ShowState(await Command(ssh,"status"));}}

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Native NEXUS menu controller. No transcoding, shell interpolation or public listener."""
 import argparse
+import contextlib
 import datetime as dt
 import getpass
+import http.client
 import http.server
 import json
 import os
@@ -11,6 +13,7 @@ import re
 import secrets
 import signal
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -190,6 +193,41 @@ def recording_items(rows, folder=None):
         items.append((('RECORDING NOW - ' if row.get('sched_status') == 'recording' else '') + name, row))
     return items
 
+class StreamRequest(urllib.request.HTTPHandler):
+    """One capture's HTTP sockets, interrupted without closing a reader under its lock."""
+
+    def __init__(self, halt):
+        super().__init__()
+        self.halt = halt
+        self.lock = threading.Lock()
+        self.sockets = []
+
+    def cancel(self):
+        self.halt.set()
+        with self.lock:
+            for sock in self.sockets:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def http_open(self, request):
+        owner = self
+
+        class Connection(http.client.HTTPConnection):
+            def connect(self):
+                if owner.halt.is_set():
+                    raise InterruptedError('Capture cancelled')
+                super().connect()
+                with owner.lock:
+                    owner.sockets.append(self.sock)
+                    if owner.halt.is_set():
+                        self.sock.shutdown(socket.SHUT_RDWR)
+                        raise InterruptedError('Capture cancelled')
+
+        return self.do_open(Connection, request)
+
+
 class API:
     def __init__(self, config):
         self.base = config['url'].rstrip('/')
@@ -203,16 +241,21 @@ class API:
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), self.auth)
         self.open_lock = threading.Lock()
 
-    def open(self, path, data=None, headers=None):
+    def open(self, path, data=None, headers=None, handler=None):
         request = urllib.request.Request(self.base + path, data=data, headers=headers or {})
-        with self.open_lock:
+        # A capture owns its cancellation transport and auth handler. Do not replace
+        # the shared handler's parent or change unrelated API/recording requests.
+        auth = self.auth if handler is None else urllib.request.HTTPDigestAuthHandler(self.auth.passwd)
+        opener = self.opener if handler is None else urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), auth, handler)
+        with self.open_lock if handler is None else contextlib.nullcontext():
             # urllib leaves Digest retries set if an authenticated request raises
             # (for example an image 404). Keep the budget local to this request.
-            self.auth.reset_retry_count()
+            auth.reset_retry_count()
             try:
-                return self.opener.open(request, timeout=10)
+                return opener.open(request, timeout=10)
             finally:
-                self.auth.reset_retry_count()
+                auth.reset_retry_count()
 
     def call(self, path, params=None, post=False):
         encoded = urllib.parse.urlencode(params or {}).encode()
@@ -233,6 +276,32 @@ class API:
             if len(entries) < 200 or len(rows) >= int(page.get('total', page.get('totalCount', 10000))):
                 return rows
         raise ValueError('API list exceeds 10000 rows')
+
+def refresh_recording(api, item):
+    """Replace stale list metadata before opening a recording that may have started/ended."""
+    uuid = identifier(item['uuid'])
+    for endpoint in ('dvr/entry/grid_upcoming', 'dvr/entry/grid_finished'):
+        current = next((r for r in api.rows(endpoint) if r.get('uuid') == uuid), None)
+        if current is not None:
+            item.update(current)
+            item['sched_status'] = current.get('sched_status', 'completed' if endpoint.endswith('grid_finished') else 'scheduled')
+            break
+    else:
+        if item.get('sched_status') == 'recording':
+            item['sched_status'] = 'completed'
+    return item
+
+
+def cancel_recording(api, entry):
+    """Keep a disabled series spawn so autorec remembers the viewer skipped it."""
+    uuid = identifier(entry['uuid'])
+    series = bool(entry.get('autorec') or entry.get('autorec_uuid'))
+    if series:
+        RecordingOptions.checked(api.call('idnode/save',
+            {'node': json.dumps({'uuid': uuid, 'enabled': False})}, post=True))
+    if not series or entry.get('sched_status') == 'recording':
+        RecordingOptions.checked(api.call('dvr/entry/cancel', {'uuid': uuid}, post=True))
+
 
 class RecordingOptions:
     """Edit only fields advertised by the connected Tvheadend instance."""
@@ -296,7 +365,8 @@ class RecordingOptions:
         menu.title = 'DELETE SCHEDULED RECORDING'
         menu.items = [('Cancel', 'back')]
         if not entry.get('_autorec'):
-            menu.items.append(('Delete this scheduled recording', 'episode'))
+            episode_label = 'Skip this episode (keep series)' if entry.get('autorec') or entry.get('autorec_uuid') else 'Delete this scheduled recording'
+            menu.items.append((episode_label, 'episode'))
         if entry.get('_autorec') or entry.get('autorec') or entry.get('autorec_uuid'):
             menu.items.append(('Delete series and all upcoming recordings', 'series'))
         menu.message = ('Deleting this entry stops the active recording. ' if
@@ -376,14 +446,15 @@ class RecordingOptions:
                 if not any(r['uuid'] == target for r in menu.api.rows('dvr/autorec/grid')):
                     raise ValueError('Series rule is no longer available')
                 endpoint = 'idnode/delete'
+                self.checked(menu.api.call(endpoint, {'uuid': identifier(target)}, post=True))
             else:
-                target, endpoint = entry['uuid'], 'dvr/entry/cancel'
-            self.checked(menu.api.call(endpoint, {'uuid': identifier(target)}, post=True))
+                cancel_recording(menu.api, entry)
             menu.booked.clear()
             menu.series_booked.clear()
             menu.back()
             menu.refresh()
-            menu.message = 'Scheduled recording deleted' if field == 'episode' else 'Series recording deleted'
+            menu.message = ('Episode skipped; series kept' if entry.get('autorec') or entry.get('autorec_uuid') else
+                            'Scheduled recording deleted') if field == 'episode' else 'Series recording deleted'
             return
         if menu.page == 'recording-choice':
             updates = field
@@ -464,6 +535,7 @@ class Menu:
         self.network_settings = NetworkSettings()
         self.update_settings = UpdateSettings()
         self.recording_options = RecordingOptions()
+        self.themes = None   # ThemeStore (phoenix-themes.py) when the menu runs in the HTML frontend
         self.power_off = system_power_off   # replaced by the HTML controller (LED) and tests
         self.restart = system_restart
         self.refresh()
@@ -483,6 +555,16 @@ class Menu:
                           ('Check for Updates', 'updates'),
                           ('Live TV', 'timeshift-options'), ('Remote Control', 'remote-control'),
                           ('Scheduled Recording Options', 'recording-options'), ('HDMI Audio', 'hdmi-audio')]
+            if self.themes is not None:
+                self.items.append(('Themes', 'themes'))
+        elif self.page == 'themes':
+            self.title = 'THEMES'
+            themes = self.themes.listing() if self.themes is not None else []
+            self.items = [(('\u2713 ' if t['current'] else '\u2610 ') + t['name'], t['id']) for t in themes]
+            if themes:
+                shown = themes[min(self.selection, len(themes) - 1)]
+                by = ' By ' + shown['author'] + '.' if shown['author'] and not shown['builtin'] else ''
+                self.message = (shown['description'] + by)[:120]
         elif self.page == 'channel-config':
             self.title = 'CHANNEL CONFIGURATION'
             self.items = [('Enable / Disable Channels', 'channels-enabled'), ('Rescan Channels', 'rescan-confirm')]
@@ -501,7 +583,7 @@ class Menu:
             self.items = [('Configure Volume Buttons', 'volume-config')]
         elif self.page == 'volume-config':
             self.title = 'CONFIGURE VOLUME BUTTONS'
-            self.message = ("This will configure the up / down volume control buttons on your remote. When the test begins, the TV will begin playing a channel. Once it starts playing, press 'Volume UP', then 'Volume Down' without pressing any other buttons.")
+            self.message = ("This will configure the volume and mute buttons on your remote. When the test begins, the TV will begin playing a channel. Once it starts playing, press 'Volume UP', then 'Volume DOWN', then 'MUTE' without pressing any other buttons.")
             self.items = [('Begin test', 'begin'), ('Cancel', 'cancel')]
         elif self.page == 'volume-result':
             self.title = 'VOLUME BUTTON TEST'
@@ -581,6 +663,8 @@ class Menu:
             self.title = 'RECORDINGS' if finished else 'SCHEDULED RECORDINGS'
             endpoint = 'dvr/entry/grid_finished' if finished else 'dvr/entry/grid_upcoming'
             rows = self.api.rows(endpoint, sort='start', dir='desc' if finished else 'asc')
+            if not finished:
+                rows = [r for r in rows if r.get('enabled', True) or r.get('sched_status') == 'recording']
             if finished:
                 active = [r for r in self.api.rows('dvr/entry/grid_upcoming')
                           if r.get('sched_status') == 'recording']
@@ -652,6 +736,14 @@ class Menu:
                 self.viewing.save(hdmi_audio=self.items[self.selection][1])
                 self.refresh()
                 return
+        if self.page == 'themes' and cmd in ('UP', 'DOWN', 'LEFT', 'RIGHT', 'OK') and self.items:
+            if cmd == 'OK':
+                self.themes.select(self.items[self.selection][1])
+            else:
+                step = {'UP': -1, 'DOWN': 1, 'LEFT': -6, 'RIGHT': 6}[cmd]
+                self.selection = max(0, min(len(self.items) - 1, self.selection + step))
+            self.refresh()
+            return
         if self.page.startswith('timeshift-'):
             if self.page == 'timeshift-custom' and cmd in ('UP', 'DOWN'):
                 self.buffer_draft += 1 if cmd == 'UP' else -1
@@ -752,9 +844,8 @@ class Menu:
                 return
             # Recheck at selection time: the menu may have been open when the
             # recording finished. Future scheduled entries are never playable.
-            active_ids = {r['uuid'] for r in self.api.rows('dvr/entry/grid_upcoming')
-                          if r.get('sched_status') == 'recording'}
-            self.playback_active = item['uuid'] in active_ids
+            refresh_recording(self.api, item)
+            self.playback_active = item.get('sched_status') == 'recording'
             return '/dvrfile/' + identifier(item['uuid'])
         elif self.page == 'events':
             self.stack.append((self.page,self.selection,self.items,self.title,self.pending))
@@ -789,6 +880,14 @@ class Menu:
         if eid <= 0 or int(event['stop']) <= time.time(): raise ValueError('Programme has ended')
         # Recheck server to avoid duplicate bookings after reopening the UI.
         existing = self.api.rows('dvr/entry/grid_upcoming')
+        skipped = next((r for r in existing if not r.get('enabled', True) and (
+            r.get('uuid') == event.get('dvrUuid') or (int(r.get('start', 0)) == int(event['start']) and
+            r.get('channel') == event.get('channelUuid')))), None)
+        if skipped is not None:
+            RecordingOptions.checked(self.api.call('idnode/save', {'node': json.dumps({
+                'uuid': identifier(skipped['uuid']), 'enabled': True})}, post=True))
+            self.booked.add(eid)
+            return 'RECORDING SCHEDULED'
         if (event.get('dvrUuid') or eid in self.booked or any(
                 int(r.get('start', 0)) == int(event['start']) and r.get('channel') == event.get('channelUuid') for r in existing)):
             return self.book_series(event)
@@ -888,10 +987,10 @@ def renderer():
         '--library-path','/opt/blit/lib:/lib','/opt/screen-test/screen-client','-timeout','86400'],
         env=env,stdin=subprocess.DEVNULL)
 
-def terminate(child):
+def terminate(child, grace=10):
     if child and child.poll() is None:
         child.terminate()
-        try: child.wait(timeout=10)
+        try: child.wait(timeout=grace)
         except subprocess.TimeoutExpired:
             child.kill(); child.wait(timeout=5)
 

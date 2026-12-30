@@ -17,7 +17,7 @@ class API:
     def call(self, endpoint, **kw):
         self.calls.append((endpoint,kw))
         return {'total':1,'ok':1} if endpoint=='service/mapper/status' else {}
-    def grid(self, endpoint):
+    def grid(self, endpoint, **params):
         return {'mpegts/mux/grid':[{'uuid':'mux','network_uuid':'network','scan_state':0,'scan_result':1}],
                 'mpegts/service/grid':[] if self.empty else [
                     {'uuid':'wanted','multiplex_uuid':'mux','svcname':'Local service'},
@@ -199,5 +199,114 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(api.channels[0]['autoname']);self.assertEqual(api.channels[0]['name'],'Local service')
         self.assertEqual(api.channels[1]['name'],'Custom channel')
         count=len(api.calls);setup.set_channel_service_names(api,'network');self.assertEqual(len(api.calls),count)
+
+class AudioOnlyChannelTests(unittest.TestCase):
+    def setUp(self):
+        class ChannelAPI:
+            def __init__(self):
+                self.calls = []
+                self.services = [
+                    {'uuid':'radio', 'multiplex_uuid':'mux', 'dvb_servicetype':2},
+                    {'uuid':'advanced', 'multiplex_uuid':'mux', 'dvb_servicetype':0, 'ctype':'Radio'},
+                    {'uuid':'tv', 'multiplex_uuid':'mux', 'dvb_servicetype':25},
+                    {'uuid':'unknown', 'multiplex_uuid':'mux'},
+                    {'uuid':'outside', 'multiplex_uuid':'other', 'dvb_servicetype':2}]
+                self.channels = []
+                self.save = True
+
+            def grid(self, endpoint, **params):
+                if endpoint == 'mpegts/mux/grid': return [{'uuid':'mux', 'network_uuid':'network'}]
+                if endpoint == 'mpegts/service/grid': return self.services
+                if endpoint == 'channel/grid':
+                    if params.get('all') != 1: return [row for row in self.channels if row.get('enabled', True)]
+                    return self.channels
+                raise AssertionError(endpoint)
+
+            def call(self, endpoint, **params):
+                self.calls.append((endpoint, params))
+                if endpoint != 'idnode/save': raise AssertionError(endpoint)
+                if self.save:
+                    node = params['node']
+                    next(row for row in self.channels if row['uuid'] == node['uuid']).update(node)
+                return {}
+        self.api = ChannelAPI()
+
+    def channel(self, uuid, links, enabled=True):
+        row = {'uuid':uuid, 'name':uuid, 'enabled':enabled, 'services':links}
+        self.api.channels.append(row)
+        return row
+
+    def test_radio_and_classified_audio_only_are_disabled_without_deleting_them(self):
+        radio = self.channel('local radio', ['radio'])
+        advanced = self.channel('advanced radio', ['advanced'])
+        television = self.channel('Radio in a TV channel name', ['tv'])
+        hidden = setup.hide_audio_only_channels(self.api, 'network')
+        self.assertEqual([row['uuid'] for row in hidden], ['local radio', 'advanced radio'])
+        self.assertFalse(radio['enabled']); self.assertFalse(advanced['enabled'])
+        self.assertTrue(television['enabled'])
+        self.assertEqual(len(self.api.channels), 3)
+        self.assertEqual(self.api.calls, [
+            ('idnode/save', {'node':{'uuid':'local radio', 'enabled':False}}),
+            ('idnode/save', {'node':{'uuid':'advanced radio', 'enabled':False}})])
+
+    def test_all_linked_services_must_be_confirmed_audio_only(self):
+        for uuid, links in [('mixed', ['radio','tv']), ('unknown', ['radio','unknown']),
+                            ('missing', ['radio','not-scanned']), ('unlinked', [])]:
+            self.channel(uuid, links)
+        self.channel('all audio', ['radio', 'advanced'])
+        hidden = setup.hide_audio_only_channels(self.api, 'network')
+        self.assertEqual([row['uuid'] for row in hidden], ['all audio'])
+
+    def test_other_networks_and_user_disabled_channels_are_unchanged(self):
+        self.channel('outside', ['outside'])
+        self.channel('disabled TV', ['tv'], False)
+        self.channel('disabled radio', ['radio'], False)
+        self.assertEqual(setup.hide_audio_only_channels(self.api, 'network'), [])
+        self.assertEqual(self.api.calls, [])
+        self.assertFalse(self.api.channels[1]['enabled'])
+        self.assertFalse(self.api.channels[2]['enabled'])
+
+    def test_dry_run_does_not_change_configuration(self):
+        radio = self.channel('radio', ['radio'])
+        self.assertEqual(setup.hide_audio_only_channels(self.api, 'network', dry_run=True), [radio])
+        self.assertTrue(radio['enabled'])
+        self.assertEqual(self.api.calls, [])
+
+    def test_reapplying_the_rule_does_not_resave_or_reenable_channels(self):
+        self.channel('radio', ['radio'])
+        setup.hide_audio_only_channels(self.api, 'network')
+        self.assertEqual(setup.hide_audio_only_channels(self.api, 'network'), [])
+        self.assertEqual(len(self.api.calls), 1)
+
+    def test_unsaved_changes_are_reported_instead_of_claiming_success(self):
+        self.channel('radio', ['radio'])
+        self.api.save = False
+        with self.assertRaisesRegex(RuntimeError, 'not hidden correctly'):
+            setup.hide_audio_only_channels(self.api, 'network')
+
+    def test_complete_and_partial_configuration_hide_audio_before_clearing_pending(self):
+        for partial in (False, True):
+            with self.subTest(partial=partial), tempfile.TemporaryDirectory() as directory:
+                self.api.channels = []
+                self.channel('radio', ['radio'])
+                self.channel('tv', ['tv'])
+                pending = Path(directory)/'pending'; pending.touch()
+                progress = setup.Progress(Path(directory)/'status.json')
+                with patch.object(setup, 'PENDING', pending), patch.object(setup, 'PROGRESS', progress), \
+                        patch.object(setup, 'map_services', return_value=2) as mapper, \
+                        patch.object(setup, 'set_channel_service_names'), patch.object(setup, 'apply_icons'):
+                    setup.finish_setup(self.api, {'uuid':'network'}, partial=partial)
+                self.assertFalse(pending.exists())
+                self.assertEqual(progress.data['mapped_count'], 1)
+                self.assertEqual(progress.data['hidden_audio_only_count'], 1)
+                self.assertEqual(progress.data['state'], 'complete')
+                self.assertEqual(mapper.call_args.kwargs, {'partial':True} if partial else {})
+
+    def test_unknown_types_and_absent_metadata_are_kept_visible(self):
+        for service in ({}, {'dvb_servicetype':0}, {'dvb_servicetype':1}, {'dvb_servicetype':25},
+                        {'dvb_servicetype':None}, {'dvb_servicetype':2.5}, {'ctype':'Other'}):
+            self.assertFalse(setup.audio_only_service(service), service)
+        self.assertTrue(setup.audio_only_service({'dvb_servicetype':'2'}))
+
 
 if __name__=='__main__':unittest.main()

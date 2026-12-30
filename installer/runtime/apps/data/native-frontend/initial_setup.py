@@ -81,7 +81,7 @@ class InitialSetup:
                 message=choice.get('message', '') + ' Press OK to open the main menu.')
         if state.get('state') == 'running':
             if self._alive(state):
-                return dict(state, button='Stop scan', choices=['Stop scan'], selected=0,
+                return dict(state, button='Stop scan', choices=[], selected=0,
                             heading='Scanning channels' if self.rescan else 'Setting up Phoenix')
             # A reboot or failed process must never leave a permanent spinner.
             state = dict(state, state='error', message='Setup was interrupted. Check your antenna connection and press Retry.', error='Setup was interrupted.')

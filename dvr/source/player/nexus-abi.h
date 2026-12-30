@@ -625,6 +625,147 @@
 #define NEXUS_InputRouterCode__data__evdev__code 0xa /* 2 bytes */
 #define NEXUS_InputRouterCode__data__evdev__value 0xc /* 4 bytes */
 
+#define NEXUS_VideoDecoderSettings_SIZE 284
+#define NEXUS_VideoDecoderSettings__freeze 0x0 /* 1 bytes */
+#define NEXUS_VideoDecoderSettings__mute 0x1 /* 1 bytes */
+#define NEXUS_VideoDecoderSettings__userDataEnabled 0x2 /* 1 bytes */
+#define NEXUS_VideoDecoderSettings__panScanEnabled 0x3 /* 1 bytes */
+#define NEXUS_VideoDecoderSettings__errorHandling 0x4 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__channelChangeMode 0x8 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__fifoThreshold 0xc /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__ptsOffset 0x10 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__discardThreshold 0x14 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__sourceChanged 0x18 /* 16 bytes */
+#define NEXUS_VideoDecoderSettings__sourceChanged__callback 0x18 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__sourceChanged__context 0x1c /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__sourceChanged__param 0x20 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__sourceChanged__private_cookie 0x24 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__streamChanged 0x28 /* 16 bytes */
+#define NEXUS_VideoDecoderSettings__streamChanged__callback 0x28 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__streamChanged__context 0x2c /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__streamChanged__param 0x30 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__streamChanged__private_cookie 0x34 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__appUserDataReady 0x38 /* 16 bytes */
+#define NEXUS_VideoDecoderSettings__appUserDataReady__callback 0x38 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__appUserDataReady__context 0x3c /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__appUserDataReady__param 0x40 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__appUserDataReady__private_cookie 0x44 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__ptsError 0x48 /* 16 bytes */
+#define NEXUS_VideoDecoderSettings__ptsError__callback 0x48 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__ptsError__context 0x4c /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__ptsError__param 0x50 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__ptsError__private_cookie 0x54 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__firstPts 0x58 /* 16 bytes */
+#define NEXUS_VideoDecoderSettings__firstPts__callback 0x58 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__firstPts__context 0x5c /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__firstPts__param 0x60 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__firstPts__private_cookie 0x64 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__firstPtsPassed 0x68 /* 16 bytes */
+#define NEXUS_VideoDecoderSettings__firstPtsPassed__callback 0x68 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__firstPtsPassed__context 0x6c /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__firstPtsPassed__param 0x70 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__firstPtsPassed__private_cookie 0x74 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__fifoEmpty 0x78 /* 16 bytes */
+#define NEXUS_VideoDecoderSettings__fifoEmpty__callback 0x78 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__fifoEmpty__context 0x7c /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__fifoEmpty__param 0x80 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__fifoEmpty__private_cookie 0x84 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__afdChanged 0x88 /* 16 bytes */
+#define NEXUS_VideoDecoderSettings__afdChanged__callback 0x88 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__afdChanged__context 0x8c /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__afdChanged__param 0x90 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__afdChanged__private_cookie 0x94 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__decodeError 0x98 /* 16 bytes */
+#define NEXUS_VideoDecoderSettings__decodeError__callback 0x98 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__decodeError__context 0x9c /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__decodeError__param 0xa0 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__decodeError__private_cookie 0xa4 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__fnrtSettings 0xa8 /* 24 bytes */
+#define NEXUS_VideoDecoderSettings__fnrtSettings__enable 0xa8 /* 1 bytes */
+#define NEXUS_VideoDecoderSettings__fnrtSettings__preChargeCount 0xac /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__fnrtSettings__chunkDone 0xb0 /* 16 bytes */
+#define NEXUS_VideoDecoderSettings__fnrtSettings__chunkDone__callback 0xb0 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__fnrtSettings__chunkDone__context 0xb4 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__fnrtSettings__chunkDone__param 0xb8 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__fnrtSettings__chunkDone__private_cookie 0xbc /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__stateChanged 0xc0 /* 20 bytes */
+#define NEXUS_VideoDecoderSettings__stateChanged__enabled 0xc0 /* 2 bytes */
+#define NEXUS_VideoDecoderSettings__stateChanged__enabled__fifoNoLongerEmpty 0xc0 /* 1 bytes */
+#define NEXUS_VideoDecoderSettings__stateChanged__enabled__fifoOverflow 0xc1 /* 1 bytes */
+#define NEXUS_VideoDecoderSettings__stateChanged__callback 0xc4 /* 16 bytes */
+#define NEXUS_VideoDecoderSettings__stateChanged__callback__callback 0xc4 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__stateChanged__callback__context 0xc8 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__stateChanged__callback__param 0xcc /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__stateChanged__callback__private_cookie 0xd0 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__preferredUserDataFormat 0xd4 /* 1 bytes */
+#define NEXUS_VideoDecoderSettings__userDataFilterThreshold 0xd8 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__dropFieldMode 0xdc /* 1 bytes */
+#define NEXUS_VideoDecoderSettings__manualPowerState 0xdd /* 1 bytes */
+#define NEXUS_VideoDecoderSettings__stillContentInterpolationMode 0xe0 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__movingContentInterpolationMode 0xe4 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__scanMode 0xe8 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__customSourceOrientation 0xec /* 1 bytes */
+#define NEXUS_VideoDecoderSettings__sourceOrientation 0xf0 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__horizontalOverscanMode 0xf4 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__supportedCodecs 0xf8 /* 20 bytes */
+#define NEXUS_VideoDecoderSettings__maxWidth 0x10c /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__maxHeight 0x110 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__maxFrameRate 0x114 /* 4 bytes */
+#define NEXUS_VideoDecoderSettings__colorDepth 0x118 /* 4 bytes */
+
+#define NEXUS_VideoDecoderStatus_SIZE 184
+#define NEXUS_VideoDecoderStatus__started 0x0 /* 1 bytes */
+#define NEXUS_VideoDecoderStatus__source 0x4 /* 8 bytes */
+#define NEXUS_VideoDecoderStatus__source__width 0x4 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__source__height 0x8 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__coded 0xc /* 8 bytes */
+#define NEXUS_VideoDecoderStatus__coded__width 0xc /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__coded__height 0x10 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__display 0x14 /* 8 bytes */
+#define NEXUS_VideoDecoderStatus__display__width 0x14 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__display__height 0x18 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__aspectRatio 0x1c /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__frameRate 0x20 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__interlaced 0x24 /* 1 bytes */
+#define NEXUS_VideoDecoderStatus__format 0x28 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__protocolLevel 0x2c /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__protocolProfile 0x30 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__muted 0x34 /* 1 bytes */
+#define NEXUS_VideoDecoderStatus__timeCode 0x36 /* 8 bytes */
+#define NEXUS_VideoDecoderStatus__timeCode__hours 0x36 /* 2 bytes */
+#define NEXUS_VideoDecoderStatus__timeCode__minutes 0x38 /* 2 bytes */
+#define NEXUS_VideoDecoderStatus__timeCode__seconds 0x3a /* 2 bytes */
+#define NEXUS_VideoDecoderStatus__timeCode__pictures 0x3c /* 2 bytes */
+#define NEXUS_VideoDecoderStatus__pictureTag 0x40 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__pictureCoding 0x44 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__tsm 0x48 /* 1 bytes */
+#define NEXUS_VideoDecoderStatus__pts 0x4c /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__ptsStcDifference 0x50 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__ptsType 0x54 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__firstPtsPassed 0x58 /* 1 bytes */
+#define NEXUS_VideoDecoderStatus__fifoDepth 0x5c /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__fifoSize 0x60 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__queueDepth 0x64 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__cabacBinDepth 0x68 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__enhancementFifoDepth 0x6c /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__enhancementFifoSize 0x70 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__numDecoded 0x74 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__numDisplayed 0x78 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__numIFramesDisplayed 0x7c /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__numDecodeErrors 0x80 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__numDecodeOverflows 0x84 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__numDisplayErrors 0x88 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__numDecodeDrops 0x8c /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__numPicturesReceived 0x90 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__numDisplayDrops 0x94 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__numDisplayUnderflows 0x98 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__ptsErrorCount 0x9c /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__avdStatusBlock 0xa0 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__numWatchdogs 0xa4 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__numBytesDecoded 0xa8 /* 8 bytes */
+#define NEXUS_VideoDecoderStatus__fifoEmptyEvents 0xb0 /* 4 bytes */
+#define NEXUS_VideoDecoderStatus__fifoNoLongerEmptyEvents 0xb4 /* 4 bytes */
+
 #define NEXUS_VideoCodec_eUnknown 0
 #define NEXUS_VideoCodec_eNone 0
 #define NEXUS_VideoCodec_eMpeg1 1
@@ -756,5 +897,15 @@
 #define NEXUS_PlaybackState_eTrickMode 3
 #define NEXUS_PlaybackState_eAborted 4
 #define NEXUS_PlaybackState_eMax 5
+
+#define NEXUS_VideoDecoder_ChannelChangeMode_eMute 0
+#define NEXUS_VideoDecoder_ChannelChangeMode_eHoldUntilTsmLock 1
+#define NEXUS_VideoDecoder_ChannelChangeMode_eMuteUntilFirstPicture 2
+#define NEXUS_VideoDecoder_ChannelChangeMode_eHoldUntilFirstPicture 3
+
+#define NEXUS_PtsType_eCoded 0
+#define NEXUS_PtsType_eInterpolatedFromValidPTS 1
+#define NEXUS_PtsType_eHostProgrammedPTS 2
+#define NEXUS_PtsType_eInterpolatedFromInvalidPTS 3
 
 #endif

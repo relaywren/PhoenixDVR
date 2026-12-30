@@ -1,5 +1,6 @@
 import binascii,io,json,os,shlex,struct,subprocess,tempfile,types,unittest
 from pathlib import Path
+from unittest.mock import patch
 import slots,test_payload,test_diagnostics
 
 NORMAL="boot flash0.kernel0 'HYBROAD_7252 flash0.kernel0 root=0 rw runlevel=1 vmalloc=380m bmem=768m@1279m bmem=970m@2099m'\n"
@@ -20,7 +21,9 @@ class SlotTests(unittest.TestCase):
  def test_all_boot_entries_preserve_selected_pair_and_single_shell_argument(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d);package,_=test_payload.PayloadTests().fixture(root);out=root/'out'
-   manifest=test_payload.builder.build(package,out,minimal=False);self.assertEqual(manifest['ProtocolVersion'],7)
+   with patch.object(test_payload.builder,'copy_boot_splash',test_payload.fixture_splash):
+    manifest=test_payload.builder.build(package,out,minimal=False)
+   self.assertEqual(manifest['ProtocolVersion'],7)
    for k in (0,1):
     for r in (0,1):
      for prefix in ('i','b','d','u'):

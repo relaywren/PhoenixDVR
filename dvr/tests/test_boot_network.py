@@ -58,7 +58,8 @@ udhcpc() { sleep 4; touch dhcp-finished; }
             process = subprocess.Popen([bash, './boot.sh'], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
                 deadline = time.monotonic()+3
-                while not (folder/'boot-returned').exists() and time.monotonic() < deadline:
+                expected = ('boot-returned', 'ssh-started', 'display-started', 'ui-started')
+                while not all((folder/name).exists() for name in expected) and time.monotonic() < deadline:
                     time.sleep(0.05)
                 self.assertTrue((folder/'boot-returned').exists(), 'boot blocked on DHCP')
                 self.assertFalse((folder/'dhcp-finished').exists())

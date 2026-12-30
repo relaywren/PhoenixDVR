@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +34,23 @@ def build(runtime, signing_key, output, public_key=None):
                 if target == 'hdd/alpine-init': target = 'boot/alpine-init'
                 if updater.allowed(target):
                     files[target] = archive.extractfile(member).read(); modes[target] = 0o755
+        system = [m for name, m in members.items() if name.endswith('/payload/system.tar.gz')]
+        if system:
+            if len(system) != 1: raise ValueError('Duplicate system package bundle')
+            raw_system = archive.extractfile(system[0]).read()
+            metadata = [m for name,m in members.items() if name.endswith('/MANIFEST.json')]
+            if len(metadata) != 1 or json.loads(archive.extractfile(metadata[0]).read()).get('system_payload_sha256') != hashlib.sha256(raw_system).hexdigest():
+                raise ValueError('System bundle differs from runtime manifest')
+            with tarfile.open(fileobj=io.BytesIO(raw_system)) as bundle:
+                for member in bundle:
+                    name = 'rootfs/'+member.name
+                    if not member.isfile() or not updater.allowed(name) or name in files:
+                        raise ValueError('Invalid or duplicate system update target: '+name)
+                    files[name] = bundle.extractfile(member).read(); modes[name] = 0o644
     version = files['data/native-frontend/version.txt'].decode().strip()
+    release = re.fullmatch(r'phoenix-update-(\d{4})-(\d{2})-(\d{2})-build(\d+)\.tar\.gz', output.name)
+    if release and version != '{}.{}.{}-build{}'.format(*release.groups()):
+        raise ValueError('Update filename version differs from the signed runtime version')
     manifest = {'format': 1, 'version': version, 'kernel': '4.1.20-1.9', 'alpine': '3.24.3',
                 'settings_migration': 'none', 'files': {name: {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'mode': modes[name]} for name, data in sorted(files.items())}}
     storage_files={'rootfs/usr/local/lib/phoenix_storage.py','rootfs/etc/phoenix/storage-resolve.sh',

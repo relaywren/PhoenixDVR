@@ -54,6 +54,8 @@ class RecordingAPI(FakeAPI):
             if self.reject:
                 return {'error': 'No access'}
             node = json.loads(params['node'])
+            for row in self.existing:
+                if row['uuid'] == node['uuid']: row.update({k:v for k,v in node.items() if k != 'uuid'})
             for p in self.props[node['uuid']]:
                 if p['id'] in node:
                     p['value'] = node[p['id']]
@@ -212,14 +214,24 @@ class RecordingOptionsTests(unittest.TestCase):
         self.assertEqual(self.menu.page, 'scheduled')
         self.assertFalse(any(post for _, _, post in self.api.calls))
 
-    def test_delete_one_episode_uses_cancel_and_keeps_rule(self):
+    def test_skip_one_series_episode_keeps_disabled_spawn_and_rule(self):
         self.series(); self.menu.command('BACK')
         self.menu.command('LEFT')
         self.menu.recording_options.delete(self.menu, self.menu.items[0][1])
         self.choose('episode')
-        self.assertEqual(self.api.calls[-1], ('dvr/entry/cancel', {'uuid': RECORDING}, True))
+        saves = [json.loads(p['node']) for path,p,_ in self.api.calls if path == 'idnode/save']
+        self.assertEqual(saves[-1], {'uuid': RECORDING, 'enabled': False})
+        self.assertFalse(self.api.existing[0]['enabled'])
+        self.assertFalse(any(path == 'dvr/entry/cancel' for path,_,_ in self.api.calls))
+        self.assertEqual(self.menu.items, [])
         self.assertEqual(len(self.api.rules), 1)
         self.assertEqual(self.menu.page, 'scheduled')
+
+    def test_explicit_record_reenables_a_skipped_episode_without_a_second_rule(self):
+        self.api.existing[0].update(enabled=False, autorec=RULE, start=self.api.event['start'], channel=CHANNEL)
+        self.assertEqual(self.menu.book(self.api.event), 'RECORDING SCHEDULED')
+        self.assertTrue(self.api.existing[0]['enabled'])
+        self.assertFalse(any(path in ('dvr/entry/create_by_event','dvr/autorec/create') for path,_,_ in self.api.calls))
 
     def test_delete_series_targets_only_autorec_and_clears_booking_cache(self):
         self.series(); self.menu.command('BACK')

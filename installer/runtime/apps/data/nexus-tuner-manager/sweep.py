@@ -42,7 +42,10 @@ def probe(freq, bw, timeout=20):
     for attempt in range(5):  # 503 = all three Tvheadend tuners busy; wait and retry
         try:
             with opener.open('%s/lock/%d/%d' % (MANAGER, freq, bw), timeout=timeout) as r:
-                return bool(json.loads(r.read(256)).get('locked'))
+                reply = json.loads(r.read(256))
+                if reply.get('locked'):  # percent, or None when the tuner gave no reading
+                    print('SWEEP_SIGNAL %d strength=%s quality=%s' % (freq, reply.get('strength'), reply.get('quality')), flush=True)
+                return bool(reply.get('locked'))
         except urllib.error.HTTPError as e:
             if e.code != 503:
                 raise

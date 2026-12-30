@@ -1,7 +1,36 @@
 # Current clean installer companion
 
-Build56 is the clean installer revision following the owner-confirmed storage
-formatting tests. It retains the build55 DVR runtime and signed update unchanged.
+Build70 restores direct-live tuning and fixes stale scan-clock samples that could
+underflow and clamp FF/RW to opposite buffer boundaries. First resume releases
+the tuner decoder while retaining a separately owned display/window lease. The
+buffered player binds to that window; if the server refuses, it uses an owned
+display fallback. Picture retention needs box acceptance. Menu/Guide retain
+buffered playback with session-owned native input focus;
+opaque menus temporarily mute without changing saved user volume or pause state.
+Web-remote transport keys are forwarded in order through a bounded per-session
+queue; menu keys retain their browser route and late playback input is ignored.
+The web guide keeps channel artwork until programme images load. Remote playback
+links and app options are enabled; box and phone/computer acceptance are pending.
+
+It retains tuner strength/quality reporting and clears the Mute state left by
+remote button setup after the test receiver has exited, retaining its volume.
+It preserves ordinary user-muted playback. The tuner manager reads optional
+vendor signal functions on its own worker threads and publishes percentages.
+
+It retains bind detection, drains stale playback mounts after services stop
+and learns Mute alongside Volume Up/Down. The updater re-verifies the package
+before running its authenticated shutdown helper from private RAM; old cores
+can therefore be upgraded by this PC client without changing their installed
+shutdown script first. Older TV-menu workers need a PC upgrade once if affected.
+
+It retains TV menu themes with the mapped rolling live buffer, safe-edge
+reserve, continuous frame-preview scan controls and LIVE indicator. Theme and
+playback runtimes use existing core targets accepted by older updaters. The
+system bundle retains the built-in MythCenter artwork/font pack from build69;
+the complete native bundle is freshly rebuilt for build70 with verified source
+locks, vendor inputs, ABI and ELF checks. The UTC
+backend and black startup text are unchanged. Hardware acceptance is pending;
+no published release is implied.
 The payload importer reads its reviewed hash from `src/LearningRelease.cs`, the
 same pin used by the Windows client, and continues to verify every member before
 creating output. Missing, malformed or duplicate pin declarations are rejected.
@@ -512,3 +541,40 @@ Connect now asks the user to turn on the DVR before pressing I'm Ready so
 Windows can activate the Ethernet port before configuring the temporary address.
 HDMI is optional when a TV or monitor is nearby. The following page says
 Connecting to your DVR and does not ask for power-on again.
+
+Build50 TV-menu compatibility: captions live in the existing `html_frontend.py`
+update target. The source-only `subtitles.py` re-export is not installed or sent
+as an update target. Existing signature and target allowlist checks remain.
+Release assembly verifies the real archived build50 worker accepts the signed
+package, the old TV-menu preparation path accepts it, and the signed version
+matches the published asset filename. No intermediate update is required.
+
+## Signed optional system assets
+
+Build57 extends the clean-boot runtime with `payload/system.tar.gz`, pinned by
+`MANIFEST.json.system_payload_sha256`. It carries only the patched ARMv7
+TVHeadend APK, its stock rollback APK, package metadata and approved boot pixels.
+Preparation validates a fixed member set and copies these into the candidate
+boot overlay. It does not change the currently running package.
+
+The signed update contains the same assets under existing flat
+`rootfs/usr/local/sbin/` targets, plus the reviewed startup helpers. The original
+build50 worker can validate and stage these paths without executing downloaded
+code before its signature check. Both UI and PC activation use the normal core
+transaction, recording guard, retained identity and reboot. Startup performs the
+backend package change before tuner/backend autostart, with no network use.
+
+The backend helper shares the core update lock and has a process-lifetime flock.
+It retains the configuration and exact previous APK, records a durable journal,
+uses one exact-version APK transaction for upgrades and downgrades, and verifies
+the binary and authenticated server version. Install or health failure reinstalls
+the previous package; a power interruption triggers recovery at the next boot.
+The updated health worker will not confirm a mismatched backend. Configuration
+and recording media are never reset. A core rollback retains packages in the
+persistent HDD root; intentional backend rollback is a separate package action.
+
+The boot picture remains optional. Startup uses the same reviewed splash helper
+as the installer, preserves headers/custom images and requires a verified HDD
+backup before writing pixels. It records successful image identity so a later
+owner-requested restoration persists across restarts. Picture failure cannot
+prevent backend startup. The PC Advanced page retains the original-image restore.

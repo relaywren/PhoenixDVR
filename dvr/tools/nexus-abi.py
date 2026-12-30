@@ -22,10 +22,12 @@ STRUCTS = (
     'NEXUS_SimpleVideoDecoderStartSettings', 'NEXUS_SimpleAudioDecoderStartSettings',
     'NEXUS_SimpleAudioDecoderSettings', 'NEXUS_SimpleStcChannelSettings',
     'NEXUS_InputClientSettings', 'NEXUS_InputRouterCode',
+    'NEXUS_VideoDecoderSettings', 'NEXUS_VideoDecoderStatus',
 )
 ENUMS = ('NEXUS_VideoCodec', 'NEXUS_AudioCodec', 'NEXUS_PidType', 'NEXUS_PlaybackLoopMode',
          'NEXUS_TransportType', 'NEXUS_StcChannelMode', 'NEXUS_InputRouterDevice',
-         'NEXUS_PlaybackErrorHandlingMode', 'NEXUS_PlaybackState')
+         'NEXUS_PlaybackErrorHandlingMode', 'NEXUS_PlaybackState',
+         'NEXUS_VideoDecoder_ChannelChangeMode', 'NEXUS_PtsType')
 AUDIO_STRUCTS = ('NxClient_AudioSettings', 'NxClient_AudioOutputSettings', 'NxClient_AudioStatus')
 AUDIO_ENUMS = ('NEXUS_AudioVolumeType', 'NxClient_AudioOutputMode')
 

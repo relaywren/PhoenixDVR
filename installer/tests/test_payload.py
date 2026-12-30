@@ -1,10 +1,15 @@
 import hashlib,importlib.util,io,json,shlex,struct,tarfile,tempfile,unittest
 from pathlib import Path
+from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
+def fixture_splash(output):
+ (Path(output)/'phoenix/boot-splash.raw').write_bytes(bytes([0x55])*(720*576*2))
 spec=importlib.util.spec_from_file_location('payload_builder',ROOT/'tools/build-payload.py')
 builder=importlib.util.module_from_spec(spec);spec.loader.exec_module(builder)
 
 class PayloadTests(unittest.TestCase):
+ def setUp(self):
+  guard=patch.object(builder,'copy_boot_splash',fixture_splash);guard.start();self.addCleanup(guard.stop)
  def test_checksum_file_is_lf_bytes_and_manifest_matches_it(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d);package,_=self.fixture(root);out=root/'out';manifest=builder.build(package,out,minimal=False)

@@ -62,6 +62,9 @@ body { position: relative; font-family: "Texta Medium", "DejaVu Sans", Arial, sa
         background: #1d1310; overflow: hidden; }
 #metaIcon { display: none; position: relative; height: 80px; margin: 24px 24px 0; }
 #metaIcon.on { display: block; }
+/* A theme's picture for the page or highlighted entry (theme.json "pages"); themes place it. */
+#metaArt { display: none; }
+#metaArt.on { display: block; width: 160px; height: 160px; margin: 24px auto 0; }
 #metaKind { margin: 24px 24px 0; font-size: 18px; line-height: 24px; letter-spacing: 1px; color: #f0a020; }
 #metaKind.rec { color: #e5302a; }
 #metaTitle { margin: 8px 24px 0; font-size: 28px; line-height: 32px; color: #f6eee6; max-height: 128px;
@@ -132,6 +135,15 @@ body.playback #osd.show { opacity: 1; }
 #keys { display: none; position: absolute; right: 64px; top: 140px; min-width: 120px; max-width: 640px;
         padding: 12px 22px; background: rgba(0,0,0,0.8); border-radius: 6px; text-align: right;
         font-size: 30px; line-height: 36px; color: #f6eee6; white-space: nowrap; overflow: hidden; }
+/* Web interface pairing code: on top of everything (menu, guide, playback) until it expires. */
+#pair { display: none; position: absolute; left: 400px; top: 220px; width: 480px; height: 280px; z-index: 50;
+        background: #1d1310; border: 2px solid #f0a020; border-radius: 8px; text-align: center; }
+#pair.show { display: block; }
+html.standby #pair { display: none; }
+#pairHead { margin-top: 34px; font-size: 30px; line-height: 36px; color: #f6eee6; }
+#pairCode { margin-top: 26px; font-family: "Texta Bold", sans-serif; font-size: 84px; line-height: 92px;
+            letter-spacing: 12px; color: #f5b42a; }
+#pairNote { margin-top: 22px; font-family: "Texta Light", sans-serif; font-size: 24px; line-height: 30px; color: #c7b6a8; }
 #keys.digits { font-size: 48px; line-height: 56px; letter-spacing: 4px; }
 body.playback #keys.show { display: block; }
 /* Menu over live TV (Menu or Guide while watching): the menu is drawn slightly transparent
@@ -160,12 +172,14 @@ body.playback.overlay.guide #meta, body.playback.overlay.guide #pager, body.play
 
 /* Start-up screen: shown from the moment the display is up until the TV backend runs. */
 #boot { display: none; position: absolute; left: 0; top: 0; width: 1280px; height: 720px;
-        background: radial-gradient(circle at 50% 42%, #2f1c13 0%, #000000 62%); }
+        background: #000; }
 body.booting #boot { display: block; }
 body.booting > * { visibility: hidden; }
 body.booting #boot, body.booting #boot * { visibility: visible; }
+body.booting #pair, body.booting #pair * { visibility: visible; }
 #bootLogo { position: absolute; left: 570px; top: 190px; width: 140px; height: 137px; }
-#bootText { position: absolute; left: 0; top: 380px; width: 1280px; text-align: center; font-size: 34px;
+#bootLogo, #bootNote, #bootTrack { display: none; }
+#bootText { position: absolute; left: 0; top: 340px; width: 1280px; text-align: center; font-size: 34px;
             line-height: 40px; color: #f6eee6; }
 #bootNote { position: absolute; left: 0; top: 430px; width: 1280px; text-align: center; font-family: "Texta Light", sans-serif;
             font-size: 24px; line-height: 30px; color: #97877b; }
@@ -270,6 +284,7 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
 <ul id="list"></ul>
 <div id="scheduleTabs" role="tablist" aria-label="Scheduled recordings"></div>
 <div id="meta">
+  <img id="metaArt" alt="">
   <div id="metaIcon"></div>
   <div id="metaKind"></div>
   <div id="metaTitle"></div>
@@ -308,8 +323,10 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
 <img id="subtitleImage" alt="Subtitles">
 <div id="subtitleText"></div>
 <div id="boot"><img id="bootLogo" src="/phoenix.png" width="140" height="137" alt="">
-  <div id="bootText">Phoenix is starting</div><div id="bootNote"></div>
+  <div id="bootText">Phoenix is starting up, please wait</div><div id="bootNote"></div>
   <div id="bootTrack"><div id="bootFill"></div></div></div>
+<div id="pair"><div id="pairHead">Pair a phone or computer</div><div id="pairCode"></div>
+  <div id="pairNote">Type this code in the Phoenix web page</div></div>
 <div id="vol"><div id="volLabel">Volume</div><div id="volValue"></div><div id="volBars"></div></div>
 <script src="/guide.js"></script>
 <script>
@@ -319,6 +336,7 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
     var ROWS = 6;
     var view = null;
     var busy = false;
+    var requestCount = 0;
     var bootSkipped = false;   // a key on the start-up screen shows the menu straight away
 
     // the DVR trial: Up 38, Down 40, OK 1073741994 (U+400000AA), Back 213 (U+00D5).
@@ -338,7 +356,11 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
     var RED_KEYS = { 403: 1 };                  // stock KEY_RED: delete recordings or schedules
     var STOP_KEYS = { 413: 1 };
     var TEXT_KEYS = { 230: 1, 115: 1, 459: 1, 460: 1, 84: 1 };
-    var LIVE_PAUSE_KEYS = { 1073741994: 1, 13: 1, 40: 1, 37: 1, 412: 1, 19: 1, 179: 1, 415: 1 };
+    var LIVE_PAUSE_KEYS = { 1073741994: 'pause', 13: 'pause', 40: 'pause', 37: 'left', 412: 'rewind', 19: 'pause', 179: 'pause', 415: 'pause' };
+    // On the frozen live picture (paused at live): Play/Pause/OK/Up carry on from it, and
+    // Left/Right/RW/FF hand it to the player with the requested position or speed.
+    var FROZEN_KEYS = { 1073741994: 'play', 13: 'play', 38: 'play', 19: 'play', 179: 'play', 415: 'play',
+                        37: 'left', 39: 'right', 412: 'rewind', 417: 'forward' };
     var NAMES = { ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
                   Up: 'UP', Down: 'DOWN', Left: 'LEFT', Right: 'RIGHT', Enter: 'OK',
                   Escape: 'BACK', Backspace: 'BACK', BrowserBack: 'BACK', GoBack: 'BACK' };
@@ -350,7 +372,7 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
                    'EPG SETTINGS': 'EPG settings', 'SELECT EPG FEED': 'Select EPG feed',
                    'NETWORK CONFIGURATION': 'Network configuration', 'ETHERNET': 'Ethernet',
                    'WI-FI ADDRESS': 'Wi-Fi address', 'WI-FI': 'Wi-Fi network',
-                   'EPG SOURCE': 'EPG source', 'EPG CHANNEL MAPPING': 'EPG channel mapping' };
+                   'EPG SOURCE': 'EPG source', 'EPG CHANNEL MAPPING': 'EPG channel mapping', 'THEMES': 'Themes' };
     var SUBTITLES = { 'channels-enabled': 'Select which channels should be enabled',
                       'channel-config': 'Manage channels and scanning', 'remote-control': 'Configure your remote',
                       home: 'What would you like to watch?', live: 'Select a channel to watch',
@@ -360,12 +382,12 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
                       'delete-recording': 'Delete this recording?', network: 'Ethernet and Wi-Fi',
                       'net-iface': 'Addresses for this connection', 'net-edit': 'Type the address with the number keys',
                       wifi: 'Wi-Fi network',
-                      'device-info': 'About your Phoenix device' };
+                      'device-info': 'About your Phoenix device', themes: 'Choose how the menu looks' };
     var KINDS = { home: 'MENU', live: 'CHANNEL', guide: 'CHANNEL', events: 'PROGRAMME',
                   recordings: 'RECORDING', scheduled: 'SCHEDULED', confirm: 'RECORD',
                   resume: 'RECORDING', settings: 'SETTINGS', 'device-info': 'DEVICE INFO',
                   'delete-recording': 'DELETE', network: 'NETWORK', 'net-iface': 'NETWORK', 'net-edit': 'ADDRESS',
-                  wifi: 'WI-FI' };
+                  wifi: 'WI-FI', themes: 'THEME' };
     var TIME = /^([A-Z][a-z]{2} \d{2} \d{2}:\d{2}) (.*)$/;
     var NUMBER = /^(\d+(?:\.\d+)?) (.*)$/;
     var LIVE_PREFIX = 'RECORDING NOW - ';
@@ -387,21 +409,26 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
     }
 
     function request(method, path, body, done) {
-        var xhr = new XMLHttpRequest();
+        var xhr = new XMLHttpRequest(), finished = false;
         xhr.open(method, path, true);
         xhr.timeout = 15000;
         if (body) {
             xhr.setRequestHeader('Content-Type', 'application/json');
             xhr.setRequestHeader('X-Menu-Token', TOKEN);
         }
-        xhr.onreadystatechange = function () {
-            if (xhr.readyState !== 4) { return; }
+        function finish(failed) {
+            if (finished) { return; }
+            finished = true;
+            requestCount--;
             var data = null;
-            if (xhr.status === 200) {
+            if (!failed && xhr.status === 200) {
                 try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
             }
             if (done) { done(data); }
-        };
+        }
+        xhr.onreadystatechange = function () { if (xhr.readyState === 4) { finish(false); } };
+        xhr.onerror = xhr.ontimeout = function () { finish(true); };
+        requestCount++;
         xhr.send(body ? JSON.stringify(body) : null);
     }
 
@@ -472,13 +499,48 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
         button.textContent=state.button || ''; button.disabled=!state.button;
     }
 
+    // A new theme (chosen on the TV or the web page): load the page again in its colours.
+    function themeChanged(data) {
+        if (data && data.theme && window.PHOENIX_THEME && data.theme !== window.PHOENIX_THEME) {
+            window.location.reload();
+            return true;
+        }
+        return false;
+    }
+
+    // Theme pictures: by "page:item" (the highlighted entry), then page, then "*".
+    var shownArt = { metaArt: '', brand: '' };
+    function artFor(group, v) {
+        var map = (window.PHOENIX_ART || {})[group] || {};
+        var page = v.setup ? 'setup' : v.page;
+        return (v.item && map[page + ':' + v.item]) || map[page] || map['*'] || '';
+    }
+    function renderArt(v) {
+        var art = v.playback && !v.overlay ? '' : artFor('pages', v);
+        if (art !== shownArt.metaArt) {
+            shownArt.metaArt = art;
+            if (art) { $('metaArt').src = art; }
+            $('metaArt').className = art ? 'on' : '';
+            $('meta').className = art ? 'art' : '';
+        }
+        var title = artFor('titles', v) || '/phoenix.png';
+        if (title !== shownArt.brand) {
+            shownArt.brand = title;
+            $('brand').firstChild.src = title;
+            $('brand').className = title === '/phoenix.png' ? '' : 'art';
+        }
+    }
+
     function render(next) {
         if (!next) {
             setText('metaStatus', 'Menu service not responding. Retrying...');
             $('metaStatus').className = 'alert';
             return;
         }
+        if (themeChanged(next)) { return; }
         view = next;
+        renderPair(view);
+        renderArt(view);
         var tabs = $('scheduleTabs');
         tabs.style.display = view.page === 'scheduled' && !view.setup ? 'block' : 'none';
         while (tabs.firstChild) { tabs.removeChild(tabs.firstChild); }
@@ -606,7 +668,7 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
     }
 
     // ---- Playback bar ----
-    var osdUntil = 0, wasPlayback = false, wasTrick = false;
+    var osdUntil = 0, wasPlayback = false, wasTrick = false, wasAtLive = false;
     function pad(n) { return (n < 10 ? '0' : '') + n; }
     function hms(seconds) {
         seconds = Math.max(0, Math.floor(seconds));
@@ -639,6 +701,8 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
         }
         if (!wasPlayback) { osdUntil = now + 6000; wasTrick = false; }   // show on start
         var trick = !!st && (st.state !== 1 || st.rate !== 1000);
+        if (p.at_live && !wasAtLive) { osdUntil = Math.max(osdUntil, now + 3000); }
+        wasAtLive = !!p.at_live;
         if (wasTrick && !trick) { osdUntil = Math.max(osdUntil, now + 3000); }  // fade after resume
         wasTrick = trick;
         var state = !st ? 'Loading' : st.rate === 0 || st.state === 2 ? '❚❚  Paused' :
@@ -652,7 +716,7 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
         panel.style.display = p.info_mode === 2 || (p.info_mode === 1 && description) ? 'block' : 'none';
         panel.textContent = p.info_mode === 2 ? 'Channel diagnostics\n' +
             'Frequency: ' + (details.frequency || 'Unavailable') + '\nBandwidth: ' + (details.bandwidth || 'Unavailable') +
-            '\nSignal strength: ' + (details.signal || 'Unavailable') + '\nSNR: ' + (details.snr || 'Unavailable') +
+            '\nSignal strength: ' + (details.strength || 'Unavailable') + '\nSignal quality: ' + (details.quality || 'Unavailable') +
             '\nStreams: ' + (details.streams || 'Unavailable') : description;
         setText('osdTitle', prog ? prog.title : (p.channel_name || p.title || ''));
         renderChannel(p);
@@ -660,6 +724,8 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
             $('osdTitle').className = on ? 'icon' : ''; $('osdChan').className = on ? 'icon' : '';
         });
         setText('osdState', state);
+        if (p.live && st && st.buffering) { setText('osdState', 'Buffering'); }
+        else if (p.at_live) { setText('osdState', 'LIVE'); }
         var pos = st ? st.pos / 1000 : 0, dur = p.duration || 0;
         if (p.live && p.starting) {
             // Live TV is filling its pause buffer before the picture starts.
@@ -671,13 +737,13 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
             // Timeshifted live TV: the bar is the pause buffer (at most 4 h), its right end is live.
             var buf = p.buffer, from = Math.min(p.buffer_from || 0, buf), span = Math.max(1, buf - from);
             var at = Math.max(from, Math.min(pos, buf)), behind = buf - at;
-            setText('osdTime', behind < 6 ? 'LIVE' : '-' + hms(behind) + '  behind live');
+            setText('osdTime', p.at_live ? 'LIVE' : '-' + hms(behind) + '  behind live');
             setText('osdEnd', hms(buf - from) + ' buffered');
             $('osdBar').style.visibility = 'visible';
             $('osdFill').style.width = Math.round(1152 * (at - from) / span) + 'px';
             $('osdThumb').style.left = Math.round(1152 * (at - from) / span) + 'px';
         } else if (p.live) {
-            if (p.mode === 'relay') { setText('osdState', ''); }   // direct live feed: no player status
+            if (p.mode === 'relay') { setText('osdState', 'LIVE'); }
             if (prog && prog.stop > prog.start) {
                 // Direct live feed: the bar is how far the programme on now has got.
                 var f = Math.max(0, Math.min(1, (now / 1000 - prog.start) / (prog.stop - prog.start)));
@@ -785,7 +851,7 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
     function refresh() {
         if (busy) { return; }
         request('GET', '/api/view', null, function (data) {
-            if (busy) { return; }
+            if (busy || themeChanged(data)) { return; }
             if (!view || !data || data.revision !== view.revision || data.setup || view.setup || data.page === 'epg-settings' ||
                 data.page === 'updates' || data.page.indexOf('timeshift-') === 0 ||
                 !data.booting !== !view.booting) { render(data); }
@@ -812,10 +878,10 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
 
     $('setupButton').addEventListener('click', function () { send('OK'); });
 
-    document.addEventListener('keydown', function (event) {
+    function onKey(event) {
         var code = event.keyCode || event.which || 0;
         var command = KEYS[code] || NAMES[event.key] || NAMES[event.keyIdentifier];
-        request('POST', '/api/key', { code: code, key: event.key || event.keyIdentifier || '' }, null);
+        if (!event.remote) { request('POST', '/api/key', { code: code, key: event.key || event.keyIdentifier || '' }, null); }
         var power = POWER_KEYS[code];
         if (power && view && !event.repeat) {
             event.preventDefault();
@@ -889,14 +955,19 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
             if (!event.repeat && !busy) { window.Guide.key('RECORD'); }
             return;
         }
-        // Watching the direct live feed: Pause, OK, Down or Left/Rewind switches to the pause buffer.
+        // Watching the direct live feed: Pause, OK, Down or Left/Rewind pauses live TV.
         if (view && view.playback && !overlay && view.playing && view.playing.live && view.playing.mode === 'relay' &&
             LIVE_PAUSE_KEYS[code] && !event.repeat) {
-            request('POST', '/api/live-pause', { revision: view.revision }, null);
+            request('POST', '/api/live-pause', { revision: view.revision, action: LIVE_PAUSE_KEYS[code] }, null);
+        }
+        if (view && view.playback && !overlay && view.playing && view.playing.live && view.playing.mode === 'frozen' &&
+            FROZEN_KEYS[code] && !event.repeat) {
+            request('POST', '/api/live-pause', { revision: view.revision, action: FROZEN_KEYS[code] }, null);
         }
         // Live tuner: Back/Stop opens Home while retaining the live buffer.
         if (view && view.playback && !overlay && view.playing && view.playing.source === 'tuner' &&
-            view.playing.mode === 'relay' && (command === 'BACK' || code === 413) && !event.repeat) {
+            (view.playing.mode === 'relay' || view.playing.mode === 'frozen') &&
+            (command === 'BACK' || code === 413) && !event.repeat) {
             request('POST', '/api/live-stop', { revision: view.revision }, null);
         }
         if (view && view.playback && !overlay) {   // the player handles keys; just show the bar
@@ -915,7 +986,66 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
         }
         if (command && !event.repeat) { send(command); }
         else if (command === 'UP' || command === 'DOWN') { send(command); }
-    }, true);
+    }
+    document.addEventListener('keydown', onKey, true);
+
+    // Web remote (phone or computer, port 80): the controller queues its buttons and this
+    // page handles each one exactly like the same key from the box's remote.
+    var REMOTE_CODES = { UP: 38, DOWN: 40, LEFT: 37, RIGHT: 39, OK: 1073741994, BACK: 213,
+                         MENU: 1073742338, GUIDE: 224, CH_UP: 1073741869, CH_DOWN: 1073741867,
+                         RECORD: 210, INFO: 209, RED: 403, STOP: 413, PAUSE: 19, PLAY: 415,
+                         TEXT: 230, POWER: 93 };
+    function remoteKey(name) {
+        if (view && view.playback && !view.overlay && view.playing && view.playing.source === 'mapped' &&
+            /^(UP|DOWN|LEFT|RIGHT|OK|BACK|STOP|PAUSE|PLAY)$/.test(name)) {
+            request('POST', '/api/player-key', { revision: view.revision, key: name }, null);
+            return;
+        }
+        var code = REMOTE_CODES[name] || (/^D[0-9]$/.test(name) ? 48 + Number(name.charAt(1)) : 0);
+        if (code) { onKey({ keyCode: code, which: code, key: '', repeat: false, remote: true, preventDefault: function () {} }); }
+    }
+    var remotePending = [];
+    function pollRemote() {
+        // Keep presses in order until the previous action has returned the new revision.
+        // A batch can otherwise lose keys at the busy guard, or send an old revision.
+        if (busy || requestCount) { window.setTimeout(pollRemote, 50); return; }
+        if (remotePending.length) {
+            remoteKey(remotePending.shift());
+            window.setTimeout(pollRemote, 0);
+            return;
+        }
+        var xhr = new XMLHttpRequest(), done = false;
+        function again(wait) { if (!done) { done = true; window.setTimeout(pollRemote, wait); } }
+        xhr.open('GET', '/api/remote', true);
+        xhr.timeout = 30000;
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== 4) { return; }
+            var keys = [];
+            if (xhr.status === 200) {
+                try { keys = JSON.parse(xhr.responseText).keys || []; } catch (e) { keys = []; }
+            }
+            remotePending = remotePending.concat(keys);
+            again(xhr.status === 200 ? 0 : 3000);
+        };
+        xhr.ontimeout = function () { again(0); };
+        xhr.onerror = function () { again(3000); };
+        xhr.send(null);
+    }
+    window.setTimeout(pollRemote, 500);
+
+    // Pairing code for the web interface, shown while a phone waits for it.
+    var pairTimer = null;
+    function renderPair(next) {
+        var box = $('pair');
+        if (pairTimer) { window.clearTimeout(pairTimer); pairTimer = null; }
+        if (next && next.pairing && next.pairing.code && !next.standby) {
+            setText('pairCode', next.pairing.code);
+            box.className = 'show';
+            pairTimer = window.setTimeout(function () { box.className = ''; }, next.pairing.seconds * 1000);
+        } else {
+            box.className = '';
+        }
+    }
 
 
     if (window.Guide) {

@@ -188,7 +188,8 @@ class Keys(unittest.TestCase):
         before = self.c.menu.selection
         self.c.command(self.c.revision, 'DOWN')               # keys do nothing in standby
         self.assertEqual(self.c.menu.selection, before)
-        view = self.c.power()
+        with patch.object(hf.time, 'monotonic', return_value=self.c.power_key_at + hf.POWER_QUIET_SECONDS):
+            view = self.c.power()
         self.assertNotIn('standby', view)
         self.assertFalse(self.c.standby_file.exists())
         for _ in range(20):
@@ -196,6 +197,24 @@ class Keys(unittest.TestCase):
                 break
             time.sleep(0.01)
         self.assertEqual(self.leds, [('power', 'standby'), ('power', 'on')])
+
+    def test_power_hold_repeats_cannot_toggle_again_until_a_quiet_second(self):
+        with patch.object(hf.time, 'monotonic', return_value=10.0) as clock, patch.object(self.c, '_set_led') as led:
+            self.assertTrue(self.c.power()['standby'])
+            revision = self.c.revision
+            for stamp in (10.05, 10.5, 11.1, 11.9, 12.5):
+                clock.return_value = stamp
+                self.assertTrue(self.c.power()['standby'])
+                self.assertEqual(self.c.revision, revision)
+            led.assert_called_once_with('power', 'standby')
+            clock.return_value = 13.5
+            self.assertNotIn('standby', self.c.power())
+            clock.return_value = 13.6
+            self.assertNotIn('standby', self.c.power())
+            self.assertEqual(led.call_count, 2)
+            before = self.c.menu.selection
+            self.c.command(self.c.revision, 'DOWN')
+            self.assertEqual(self.c.menu.selection, before + 1)
 
     def test_standby_cancels_a_pending_channel_change_and_restart_wakes_display(self):
         self.watch()

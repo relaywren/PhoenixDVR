@@ -276,7 +276,7 @@ class IndexedPlaybackTests(Base):
         self.assertFalse(active)
         self.assertEqual(local, ('/media/recordings/Show One.ts', '/media/index/' + nav.name))
         playing = self.c.view()['playing']
-        self.assertEqual((playing['title'], playing['duration'], playing['indexed']), ('Recording', 1800, True))
+        self.assertEqual((playing['title'], playing['duration'], playing['indexed']), ('Recording', 0, True))
 
     def test_read_player_status(self):
         path = self.tmp/'player-status'
@@ -556,7 +556,7 @@ class TimeshiftTests(Base):
     def test_timeshift_buffers_indexes_and_cleans_up(self):
         t = hf.Timeshift(self.stream_api, folder=self.folder, launch_index=self.fake_index,
                          ready_bytes=188 * 300, timeout=5, lead_seconds=0)
-        with patch('builtins.print'), patch.object(hf, 'stop_group', lambda p, grace=5: 0):
+        with patch('builtins.print'), patch.object(hf, 'stop_group', lambda p, grace=5: 0), patch.object(hf, 'index_caught_up', return_value=True):
             got = t.start('/stream/channel/' + CHANNEL + '?profile=pass', threading.Event())
             self.assertEqual(got, ('/media/timeshift/live.ts', '/media/timeshift/live.nav'))
             self.assertEqual(self.index_args, ('/media/timeshift/live.ts', '/media/timeshift/live.nav'))
@@ -625,7 +625,7 @@ class TimeshiftTests(Base):
             return FakeProcess([], 'player', 2)
         runner = hf.Runner(self.c, lambda: None, player, threading.Event(), {}, stop_player=lambda p: None,
                            settle=0, overlay=True, launch_index=index)
-        with patch('builtins.print'), patch.object(hf, 'stop_group', lambda p, grace=5: 0):
+        with patch('builtins.print'), patch.object(hf, 'stop_group', lambda p, grace=5: 0), patch.object(hf, 'index_caught_up', return_value=True):
             runner.play('/dvrfile/' + RECORDING, True, local)
         self.assertEqual(seen, [('index', '/media/recordings/Now.ts', '/media/index/Now.ts.nav.growing'),
                                 ('play', '/media/recordings/Now.ts', True, '/media/index/Now.ts.nav.growing')])
@@ -769,7 +769,8 @@ class TimeshiftTests(Base):
             seen.append(('play', target, active, index, list(hf.PLAYER_AUDIO), dict(hf.PLAYER_EXTRA_ENV)))
             return FakeProcess([], 'buffer', 3)
         for name, value in (('live_tuner_url', lambda api, stream: 'http://127.0.0.1:9990/live/1/2'),
-                            ('manager_decode', lambda on: decode.append(on))):
+                            ('manager_decode', lambda on: decode.append(on) or {'decoding': int(on)}),
+                            ('manager_freeze', lambda on: None)):   # an older tuner manager
             p = patch.object(hf, name, value); p.start(); self.addCleanup(p.stop)
         self.c.pending = ('/stream/channel/' + CHANNEL, False, None)
         runner = hf.Runner(self.c, lambda: None, player, threading.Event(), {}, stop_player=lambda p: None,
@@ -800,6 +801,201 @@ class TimeshiftTests(Base):
             runner.play('/stream/channel/' + CHANNEL + '?profile=pass', False, None)
         self.assertEqual([x for x in seen if isinstance(x, tuple) and x[0] == 'play'], [])
         self.assertEqual(seen[-1], 'stopped')
+
+    def _frozen_runner(self, freeze_answer, clock, actions, stop_at, pause_position=30000, decode_confirm=True, first_action='pause'):
+        """Runs the live tuner with a frozen-picture tuner manager; returns (seen, decode, freeze)."""
+        seen, decode, freeze = [], [], []
+
+        class Shift:
+            chroot_dir = '/media/timeshift'
+            api = None
+            written = 188 * 100
+
+            class writer:
+                @staticmethod
+                def is_alive():
+                    return True
+
+            def begin(self, stream, source=None):
+                return True
+
+            def wait_streams(self, stop, seconds):
+                return [(0x341, 'h264'), (0x343, 'ac3')]
+
+            def index_ready(self):
+                return True
+
+            def position_ms(self, at=None):
+                return clock[0] if at is None else pause_position
+
+            def stop(self):
+                seen.append('stopped')
+
+        def player(target, active, index=None):
+            seen.append(('play', target, active, index, dict(hf.PLAYER_EXTRA_ENV)))
+            return FakeProcess([], 'buffer')
+
+        def frozen(on):
+            freeze.append(on)
+            return dict(freeze_answer, frozen=freeze_answer['frozen'] if on else 0)
+        for name, value in (('live_tuner_url', lambda api, stream: 'http://127.0.0.1:9990/live/1/2'),
+                            ('manager_decode', lambda on: decode.append(on) or
+                             {'decoding': int(on or not decode_confirm), 'pts': 0}),
+                            ('manager_freeze', frozen)):
+            p = patch.object(hf, name, value); p.start(); self.addCleanup(p.stop)
+        self.c.pending = ('/stream/channel/' + CHANNEL, False, None)
+        runner = hf.Runner(self.c, lambda: None, player, threading.Event(), {}, stop_player=lambda p: None,
+                           settle=0, overlay=True, timeshift=Shift())
+        runner.status_file = Path('unused-player-status')
+        threading.Timer(0.3, self.c.live_pause, args=(first_action,)).start()
+        for at, action in actions:
+            threading.Timer(at, self.c.live_pause, args=(action,)).start()
+        threading.Timer(stop_at, runner.stop.set).start()
+        with patch('builtins.print'):
+            runner.play('/stream/channel/' + CHANNEL + '?profile=pass', False, None)
+        return seen, decode, freeze
+
+    def test_live_pause_freezes_picture_then_play_starts_buffer_on_it(self):
+        views = []
+        clock = [60000]
+        threading.Timer(0.6, lambda: views.append((self.c.live_mode, self.c.view()))).start()
+        seen, decode, freeze = self._frozen_runner({'decoding': 1, 'frozen': 1, 'pts': 4123456789},
+                                                    clock, [(0.9, 'play')], 2.0)
+        self.assertEqual(freeze[0], True)
+        mode, view = views[0]
+        playing = view['playing']
+        self.assertEqual(mode, 'frozen')
+        self.assertEqual((playing['player']['state'], playing['player']['pos']), (2, 28500))
+        plays = [x for x in seen if isinstance(x, tuple)]
+        self.assertEqual(plays, [('play', '/media/timeshift/live.ts', True, '/media/timeshift/live.nav',
+                                  {'PLAYER_START_MS': '28500', 'PLAYER_START_PTS': '4123456789'})])
+        self.assertEqual(decode[0], False)   # the live decoder hands over only on Play
+        self.assertEqual(hf.PLAYER_EXTRA_ENV, {})
+
+    def test_live_pause_short_play_carries_on_live_without_player(self):
+        clock = [30000]   # Play 1.5 s behind live: under live_min_lag()
+        seen, decode, freeze = self._frozen_runner({'decoding': 1, 'frozen': 1, 'pts': 77},
+                                                    clock, [(0.9, 'play')], 1.6)
+        self.assertEqual(freeze[:2], [True, False])
+        self.assertEqual([x for x in seen if isinstance(x, tuple)], [])
+        self.assertNotIn(False, decode)
+
+    def test_eight_second_pause_resumes_live_without_starving_buffer_player(self):
+        self.assertEqual(hf.LIVE_MIN_LAG_MS, 10000)
+        seen, decode, freeze = self._frozen_runner({'decoding': 1, 'frozen': 1, 'pts': 77},
+                                                    [36500], [(0.9, 'play')], 1.6)
+        self.assertEqual(freeze[:2], [True, False])
+        self.assertEqual([x for x in seen if isinstance(x, tuple)], [])
+        self.assertNotIn(False, decode)
+
+    def test_legacy_buffer_action_hands_over_paused_on_the_picture(self):
+        clock = [30000]
+        seen, decode, freeze = self._frozen_runner({'decoding': 1, 'frozen': 1, 'pts': 77},
+                                                    clock, [(0.9, 'buffer')], 1.6)
+        plays = [x for x in seen if isinstance(x, tuple)]
+        self.assertEqual(plays[0][4], {'PLAYER_START_MS': '28500', 'PLAYER_START_PTS': '77',
+                                       'PLAYER_START_PAUSED': '1', 'PLAYER_PAUSE_AFTER_START': '1'})
+
+    def test_left_from_frozen_moves_target_and_preserves_pause(self):
+        seen, decode, freeze = self._frozen_runner({'frozen': 1, 'pts': 4000000},
+                                                 [100000], [(0.9, 'left')], 1.6, pause_position=90000)
+        env = next(x[4] for x in seen if isinstance(x, tuple))
+        self.assertEqual(env, {'PLAYER_NAVIGATED': '1', 'PLAYER_START_MS': '58500',
+                              'PLAYER_START_PTS': str(4000000-30000*45),
+                              'PLAYER_START_PAUSED': '1', 'PLAYER_PAUSE_AFTER_START': '1'})
+
+    def test_live_pause_falls_back_to_handover_when_freeze_refused(self):
+        clock = [30000]
+        seen, decode, freeze = self._frozen_runner({'decoding': 1, 'frozen': 0, 'pts': 0}, clock, [], 1.2)
+        plays = [x for x in seen if isinstance(x, tuple)]
+        self.assertEqual(plays[0][4], {'PLAYER_START_MS': '28500', 'PLAYER_START_PAUSED': '1',
+                                       'PLAYER_PAUSE_AFTER_START': '1'})
+        self.assertEqual(decode[0], False)
+
+    def test_initial_left_is_applied_when_starting_buffer(self):
+        seen, decode, freeze = self._frozen_runner({'frozen': 1, 'pts': 4000000},
+                                                 [70000], [], 1.4, pause_position=60000, first_action='left')
+        env = next(x[4] for x in seen if isinstance(x, tuple))
+        self.assertEqual(env, {'PLAYER_NAVIGATED': '1', 'PLAYER_START_MS': '28500',
+                              'PLAYER_START_PTS': str(4000000-30000*45)})
+        self.assertEqual(decode, [False])
+
+    def test_initial_rewind_starts_reverse_instead_of_pausing(self):
+        seen, decode, freeze = self._frozen_runner({'frozen': 1, 'pts': 4000000},
+                                                 [70000], [], 1.4, pause_position=60000, first_action='rewind')
+        env = next(x[4] for x in seen if isinstance(x, tuple))
+        self.assertEqual(env, {'PLAYER_NAVIGATED': '1', 'PLAYER_INITIAL_RATE': '-2000',
+                              'PLAYER_START_MS': '58500'})
+
+    def test_startup_playing_state_does_not_count_as_resume(self):
+        with patch.object(hf, 'read_player_status', return_value={'state': 1, 'rate': 1000, 'pos': 28500}):
+            seen, decode, freeze = self._frozen_runner({'frozen': 1, 'pts': 77},
+                                                     [30000], [(0.9, 'buffer')], 2.0)
+        self.assertEqual(decode, [False])   # no premature switch back to tuner
+
+    def test_seek_in_progress_does_not_count_as_resume(self):
+        statuses = iter([{'state': 2, 'rate': 0, 'pos': 28500}])
+        with patch.object(hf, 'read_player_status', side_effect=lambda path: next(statuses, {
+                'state': 1, 'rate': 1000, 'pos': 28500, 'seeking': 1})):
+            seen, decode, freeze = self._frozen_runner({'frozen': 1, 'pts': 77},
+                                                     [30000], [(0.9, 'buffer')], 2.0)
+        self.assertEqual(decode, [False])
+
+    def test_intentional_navigation_and_reverse_do_not_auto_return_to_live(self):
+        for rate in (1000, -2000):
+            with self.subTest(rate=rate):
+                statuses = iter([{'state': 2, 'rate': 0, 'pos': 28500}])
+                with patch.object(hf, 'read_player_status', side_effect=lambda path: next(statuses, {
+                        'state': 1, 'rate': rate, 'pos': 28500, 'navigated': 1})):
+                    seen, decode, freeze = self._frozen_runner({'frozen': 1, 'pts': 77},
+                                                             [30000], [(0.9, 'buffer')], 2.0)
+                self.assertEqual(decode, [False])
+
+    def test_pending_live_navigation_is_bounded_and_cancelled_on_channel_change(self):
+        self.c.pending = ('/stream/channel/' + CHANNEL, False, None)
+        self.c.live_mode = 'relay'
+        for _ in range(12): self.assertTrue(self.c.live_pause('left'))
+        self.assertEqual(self.c.live_navigation, ['left']*8)
+        self.c._cancel_live_channel()
+        self.assertEqual(self.c.live_navigation, [])
+
+    def test_live_min_lag_tuning(self):
+        with patch.object(hf, 'tuning', lambda name, default: '10000'):
+            self.assertEqual(hf.live_min_lag(), 10000)
+        with patch.object(hf, 'tuning', lambda name, default: 'x'):
+            self.assertEqual(hf.live_min_lag(), hf.LIVE_MIN_LAG_MS)
+
+    def test_live_pause_during_first_second_can_resume_from_the_buffer(self):
+        seen, decode, freeze = self._frozen_runner({'decoding': 1, 'frozen': 1, 'pts': 77},
+                                                 [60000], [(0.9, 'play')], 1.6, pause_position=500)
+        plays = [x for x in seen if isinstance(x, tuple)]
+        self.assertEqual(plays[0][4]['PLAYER_START_MS'], '1')
+        self.assertEqual(plays[0][4]['PLAYER_START_PTS'], '77')
+
+    def test_failed_thaw_keeps_the_frozen_position_for_retry(self):
+        self.c.live_mode, self.c.live_frozen = 'frozen', {'pos': 1000, 'pts': 77}
+        runner = hf.Runner(self.c, lambda: None, lambda *args: None, threading.Event(), {})
+        for answer in (None, {'frozen': 1, 'decoding': 1}):
+            with patch.object(hf, 'manager_freeze', return_value=answer):
+                self.assertFalse(runner._thaw('TEST'))
+            self.assertEqual(self.c.live_mode, 'frozen')
+            self.assertEqual(self.c.live_frozen['pts'], 77)
+
+    def test_successful_thaw_discards_pending_buffer_navigation(self):
+        self.c.live_mode, self.c.live_frozen = 'frozen', {'pos': 1000, 'pts': 77}
+        self.c.live_switch.set()
+        self.c.live_navigation = ['left']
+        runner = hf.Runner(self.c, lambda: None, lambda *args: None, threading.Event(), {})
+        with patch.object(hf, 'manager_freeze', return_value={'frozen': 0}), patch('builtins.print'):
+            self.assertTrue(runner._thaw('MENU'))
+        self.assertFalse(self.c.live_switch.is_set())
+        self.assertEqual(self.c.live_navigation, [])
+
+    def test_frozen_handover_waits_for_decoder_release(self):
+        seen, decode, freeze = self._frozen_runner({'decoding': 1, 'frozen': 1, 'pts': 77},
+                                                 [60000], [(0.9, 'play')], 1.6, decode_confirm=False)
+        self.assertIn(False, decode)
+        self.assertEqual([x for x in seen if isinstance(x, tuple)], [])
 
     def test_view_reports_live_buffer(self):
         class Shift:

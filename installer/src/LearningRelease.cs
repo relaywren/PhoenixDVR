@@ -3,9 +3,9 @@ using System.IO;
 
 namespace PhoenixSetup {
  public static class LearningRelease {
-  public const string Version="2026.12.27-build56";
-  public const string PayloadSha="4def224738dc33089bec41934b380a24607b9ce0c1158b4cb22a90a46c9c0603";
-  public const string CleanBootSha="6bff70a873b2b40a31b545adf617f9d63403c25e4db5edde0a0cb5dd60014369";
+  public const string Version="2026.12.30-build70";
+  public const string PayloadSha="422cd4a56c9681324188f188f0a0e0a0a42a605d17221bd4e00bf8cc745995a7";
+  public const string CleanBootSha="76368bf6ac744a4de058b5e8ba97d4c3efe5411df658d8eee441c3ee2074f404";
   public static void RequireReviewedPayload(string payload){
    if(Json.Sha(Path.Combine(payload,"payload.json"))!=PayloadSha)throw new IOException("This installer requires its matching USB payload. Extract the complete installer ZIP.");
    var manifest=Usb.Validate(payload);if(manifest.ProtocolVersion!=7)throw new IOException("The supported installer protocol is required.");

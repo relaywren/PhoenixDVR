@@ -1,0 +1,4 @@
+/* Optional extra rules, loaded after the menu's own styles (Chromium 39: no CSS variables,
+   no grid). url() may only name this theme's own images and fonts, such as
+   url(images/background.jpg). This example rounds the selection bar. */
+#list li.sel { border-radius: 6px; }

@@ -1,6 +1,12 @@
 # Building Phoenix Device Setup
 
-The build56 installer retains the classic formatting restored by build51-classic1. Magnified
+Release labels in the setup footer derive from `LearningRelease.Version`.
+Packaging rejects mismatched project/pin versions and README update filenames or
+bundled build labels. The binary hygiene gate rejects non-UTC ISO timestamps in
+ELF/PE data, including wide strings, alongside its existing debug/path checks.
+Run `test_distribution.py` and `test_release_hygiene.py` after gate changes.
+
+The build70 test installer retains the classic formatting restored by build51-classic1. Magnified
 view and the custom DPI/scaling layout remain removed.
 Run the normal C# build checks and inspect `--screenshot-update <output.png>`
 and `--screenshot-connect <output.png>`, with `--advanced` where appropriate.
@@ -36,8 +42,8 @@ The approved direct-Ethernet diagram is embedded losslessly in
 `src/ConnectionDiagram.cs`, like the existing logo, so source-only exports can
 reproduce it without external artwork files. It appears only on the default
 Connect your DVR page.
-The build56 installer contains the tested build55 DVR runtime and its unchanged
-signed update, plus the tested drive-selection, XFS formatting and read-only
+The build70 test installer contains matching build70 DVR runtime/signed
+update metadata, plus the tested drive-selection, XFS formatting and read-only
 unmount flow. The owner confirmed physical drive formatting succeeds.
 Visible UI names are version independent. Package validation still pins the
 reviewed companion payload; accepting independently published future packages
@@ -349,7 +355,7 @@ build; unchanged runtime/update metadata retain their original DVR build.
 The DHCP4 setup payload includes count-only dependency verification/copy progress.
 Prepare the USB with this companion package to receive the new on-device scripts;
 previous DHCP1-3 sticks retain their older messages and do not match this payload
-pin. Current DVR application images are build55. Detailed dependency selections remain
+pin. Current DVR application images are build56. Detailed dependency selections remain
 in the diagnostic report; normal progress uses file X of Y.
 
 The DHCP6 companion carries the neutral-text runtime revision. Native binaries
@@ -373,15 +379,15 @@ API symbols. Keep release-audit exceptions hash-verified and report upstream
 matches separately. The exception does not cover Phoenix-authored wrappers,
 documentation or UI, and does not waive integrity, signature or other release
 checks.
-Installer versions and package names use build56 without editorial suffixes;
-the bundled DVR runtime and signed update retain their build55 version.
+Installer versions and package names use build60 without editorial suffixes;
+the bundled DVR runtime, signed metadata and update filename also use build60.
 
 Build with `tools/build.ps1` for the single combined installer. Its home page
 retains setup, updater and repair. New-device setup defaults to the automatic
 isolated Ethernet method; **Use Legacy Installer** on the preparation page selects
 the preserved remote-control flow. Publish one installer ZIP, with its source
 companions and signed update, rather than separate standard/legacy downloads.
-This release bundles the tested build55 DVR code with the combined Windows UI.
+This test release bundles build60 DVR code with the combined Windows UI.
 
 PNG setup illustrations are reproducible with `tools/render-setup-art.ps1`.
 The tool generates shaded assets and embeds their pixel-only PNG bytes into
@@ -401,6 +407,46 @@ Windows can activate the Ethernet port before configuring the temporary address.
 HDMI is optional when a TV or monitor is nearby. The following page says
 Connecting to your DVR and does not ask for power-on again.
 
-The clean build56 distribution names the DVR update archive
-`phoenix-update-2026-12-27-build56.tar.gz`. This is a filename change; the
-verified signed contents and installed DVR version remain build55.
+The build60 distribution uses `phoenix-update-2026-12-29-build60.tar.gz`
+with matching signed metadata, runtime version and release filename. The earlier
+renamed-only archive is superseded for TV-menu updates.
+
+Build50 TV-menu compatibility: captions live in the existing `html_frontend.py`
+update target. The source-only `subtitles.py` re-export is not installed or sent
+as an update target. Existing signature and target allowlist checks remain.
+Release assembly verifies the real archived build50 worker accepts the signed
+package, the old TV-menu preparation path accepts it, and the signed version
+matches the published asset filename. No intermediate update is required.
+
+## Optional system package bundle (build57)
+
+The release carries the patched Alpine ARMv7 TVHeadend APK, its retained stock
+rollback APK and the approved raw boot picture in `payload/system.tar.gz` inside
+the clean-boot package. Its SHA-256 is recorded in `MANIFEST.json`. Binary assets
+are imported from the exact companion installer; they are excluded from source
+exports. The signed updater maps these assets to existing permitted boot targets,
+so build50 and later TV-menu workers can stage them. New and existing installers
+use the same boot-time transaction and health checks.
+
+Run `test_tvheadend_package.py`, `test_system_payload.py`, `test_updates.py` and
+the required boot-cache/full-source suites. The Windows suite additionally covers
+splash safeguards, source import and runtime assembly. Hardware acceptance must
+check both update routes, patched backend identity, recording preservation,
+normal reboot and intentional package rollback; host checks do not establish it.
+
+For a newly built system bundle, pass `--system-bundle system.tar.gz` to
+`tools/build-from-baseline.py`. After importing a matching released installer,
+the bundle is retained automatically from its clean-boot archive. The boot picture
+is imported and checksum-pinned separately, so the source build requires no local
+artwork directory. Source/development aliases must remain byte-identical.
+
+## Startup picture
+
+The maintained artwork is now a black screen with the startup text. Render with
+`artwork/boot-splash/make-boot-splash.py` using Pillow and NumPy. Both protected
+picture helpers recognize the previous and new Phoenix pixel identities; keep
+custom-picture, backup and read-back checks. Run `test_boot_splash.py` against
+the actual new picture. For the next release rebuild the optional system bundle
+from the retained reviewed APKs and this picture, then synchronize runtime and
+regenerate all nested hashes/signatures. Do not overwrite build60 artifacts or
+reuse its old system payload as if it contained the new pixels.

@@ -32,6 +32,19 @@ def import_assets(archive, output, receipt):
             selected[Path(relative).name] = raw
     files = {'base-rootfs.tar.gz': selected['base-rootfs.tar.gz']}
     with tarfile.open(fileobj=io.BytesIO(selected['clean-boot-package.tar.gz']), mode='r:gz') as runtime:
+        system = [m for m in runtime.getmembers() if m.isfile() and m.name.endswith('/payload/system.tar.gz')]
+        if system:
+            if len(system) != 1: raise ValueError('Ambiguous system bundle')
+            files['system.tar.gz'] = runtime.extractfile(system[0]).read()
+            # Theme artwork/fonts stay in the verified companion, outside the text-only export.
+            with tarfile.open(fileobj=io.BytesIO(files['system.tar.gz']), mode='r:gz') as bundle:
+                for member in bundle:
+                    name = member.name.removeprefix('./')
+                    if member.isfile() and name.startswith('usr/local/sbin/phoenix-theme-') and name.endswith('.zip'):
+                        pack = Path(name).name
+                        if name != 'usr/local/sbin/'+pack or pack in files:
+                            raise ValueError('Ambiguous theme asset')
+                        files[pack] = bundle.extractfile(member).read()
         for name in ('payload/channel-icons.tar.gz', 'payload/apps.tar.gz'):
             matches = [m for m in runtime.getmembers() if m.isfile() and m.name.endswith('/'+name)]
             if len(matches) != 1:

@@ -16,6 +16,16 @@ touch /run/nexus-tuner-shutdown /run/tvheadend-stop-request
 /usr/local/sbin/phoenix-wifi stop >> /var/log/wifi.log 2>&1 || :
 /usr/local/sbin/nexus-display-stop || exit 1
 /usr/local/sbin/phoenix-time save >> /var/log/network-time.log 2>&1 || :
+# Drain legacy stacked playback binds only after every decoder/service has stopped.
+# A busy mount still aborts shutdown; never use forced or lazy unmounting.
+for m in /data/nexus-loader-test-v1/media/timeshift /data/nexus-loader-test-v1/media/index /data/nexus-loader-test-v1/media/recordings; do
+ n=0
+ while awk -v p="$m" '$5==p {ok=1} END {exit !ok}' /proc/self/mountinfo; do
+  n=$((n+1))
+  [ "$n" -le 64 ] || { echo "STOP: too many playback mounts at $m; keeping storage mounted" >&2; exit 1; }
+  umount "$m" || { echo "STOP: playback mount still busy at $m; keeping storage mounted" >&2; exit 1; }
+ done
+done
 sync
 if awk '$2=="/data" {ok=1} END {exit !ok}' /proc/mounts; then umount /data; fi
 /usr/local/sbin/recording-disk stop

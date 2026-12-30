@@ -50,6 +50,9 @@ def pin_installer(files,installer):
  if installer is None:raise ValueError('Final companion installer is required (--installer)')
  receipt=json.loads(files['BASELINE.json'])
  with zipfile.ZipFile(installer) as archive:
+  for optional in ('boot-splash.raw','storage-tools.tar.gz'):
+   name='usb-payload/phoenix/'+optional
+   if name in archive.namelist():receipt['baseline_files_sha256'][name]=hashlib.sha256(archive.read(name)).hexdigest()
   for name in receipt['baseline_files_sha256']:
    if archive.namelist().count(name)!=1:raise ValueError('Missing or duplicate installer asset: '+name)
    receipt['baseline_files_sha256'][name]=hashlib.sha256(archive.read(name)).hexdigest()

@@ -1,0 +1,29 @@
+{
+  "id": "forest",
+  "name": "Forest",
+  "author": "Phoenix example",
+  "version": "1.0",
+  "licence": "CC0-1.0",
+  "description": "Example theme: deep greens with a moss-to-lime selection bar.",
+  "tokens": {
+    "header": "#13261a",
+    "panel": "#0f1d14",
+    "panel_dim": "#08110b",
+    "panel_now": "#1a2620",
+    "popup": "#13221a",
+    "popup_border": "#6fa86f",
+    "text": "#eef5ee",
+    "text_2": "#b5c9b8",
+    "text_3": "#83998a",
+    "text_4": "#66796b",
+    "line": "#26392c",
+    "spinner": "#33503b",
+    "focus_start": "#1f6b2a",
+    "focus_mid": "#3f9a3a",
+    "focus_end": "#a8d64a",
+    "focus_text": "#f7fff2",
+    "focus_shadow": "#062010",
+    "accent": "#8fd14f"
+  },
+  "fonts": []
+}

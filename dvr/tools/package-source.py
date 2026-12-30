@@ -1,5 +1,5 @@
 """Create a reproducible source-only ZIP with no runtime images or local reports."""
-import argparse,hashlib,json,re,zipfile
+import argparse,hashlib,io,json,re,tarfile,zipfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 ROOT_FILES=('README.md','BUILDING.md','INPUTS.json','PROJECT.json','LICENSE','.gitignore','.gitattributes')
@@ -9,6 +9,14 @@ PRIVATE_PATHS=(re.compile(r'(?i)\b[A-Z]:[\\/]'),re.compile(r'(?i)(?:/Users/[A-Za
 PRIVATE_MATERIAL=(re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----'),re.compile(r'ssh-ed25519 [A-Za-z0-9+/=]{40,}'),re.compile(r'(?i)\bbox[- ](?:one|1)\b'))
 # Internal-policy names are encoded so the policy itself is safe to export.
 NAMING_TERMS=(''.join(map(chr,(70,101,116,99,104))),''.join(map(chr,(77,54,49,54,84))))
+# Tvheadend package recipe: GPL source for the patched build, exported unchanged.
+TVHEADEND_RECIPE_NAMES=('APKBUILD','tvheadend.initd','tvheadend.pre-install')
+# Unchanged upstream Tvheadend patches whose commit text matches the naming rule.
+# Exempt from that check only while their bytes match; reported separately.
+THIRD_PARTY_NAMING_EXEMPT={
+ 'build/tvheadend/patches/0001-dvr-fix-use-after-free-when-purging-obsolete-autorec.patch':'f143d7bb841730293a5abe38f53cfff8ecaebda99411431003c4027c8c10c6d2',
+ 'build/tvheadend/patches/0003-dvr-fix-use-after-free-in-dvr_event_updated.patch':'e05561f3105cdf01501878639738f79579ae275fc0ce9a09f52500c048e0c9c4',
+}
 NAMING_PATTERN=re.compile(r'(?i)(?<![a-z0-9_])'+re.escape(NAMING_TERMS[0])+r'(?![a-z0-9_])|'+re.escape(NAMING_TERMS[1]))
 
 def entries(source):
@@ -22,24 +30,32 @@ def entries(source):
    relative=path.relative_to(source)
    if any(part in ('__pycache__','results','logs','validation','diagnostics') or part.startswith('result-') for part in relative.parts):continue
    if path.name in ('mkindex','test-player-controls','test-manager') or path.name.startswith('test-muxes.txt'):continue
-   if directory=='build' and relative.as_posix() not in ('build/build-arm.sh','build/build-rootfs.sh','build/arm-relocations.ld'):continue
-   if path.is_file() and not path.is_symlink() and (directory=='source' or path.suffix.lower() in SUFFIXES) and '__pycache__' not in relative.parts:files[relative.as_posix()]=path.read_bytes()
+   tvheadend=relative.as_posix().startswith('build/tvheadend/')
+   if directory=='build' and not tvheadend and relative.as_posix() not in ('build/build-arm.sh','build/build-rootfs.sh','build/arm-relocations.ld'):continue
+   if path.is_file() and not path.is_symlink() and (directory=='source' or path.suffix.lower() in SUFFIXES or (tvheadend and (path.suffix=='.patch' or path.name in TVHEADEND_RECIPE_NAMES))) and '__pycache__' not in relative.parts:files[relative.as_posix()]=path.read_bytes()
  references=source/'docs/vendor-references.json'
  if references.is_file():files['docs/vendor-references.json']=references.read_bytes()
- design=source/'docs/DESIGN.md'
- if design.is_file():files['docs/DESIGN.md']=design.read_bytes()
+ for name in ('DESIGN.md','MAPPED-STREAM-PROTOTYPE.md','THEMES.md'):
+  document=source/'docs'/name
+  if document.is_file():files['docs/'+name]=document.read_bytes()
+ for path in sorted((source/'docs/themes').rglob('*')):
+  if path.is_file() and not path.is_symlink() and (path.suffix in ('.json','.css','.md','.txt') or path.name=='LICENSE'):
+   files[path.relative_to(source).as_posix()]=path.read_bytes()
  return files
 
 def audit(files,forbidden=()):
- errors=[]
+ errors=[];upstream=[]
  for name,data in files.items():
   if data.startswith((b'MZ',b'\x7fELF',b'PK\x03\x04',b'\x1f\x8b',b'\x89PNG')) or name.lower().endswith(('.zip','.gz','.img','.iso','.exe','.so','.ko')):errors.append(name+': binary or image not permitted');continue
   try:text=data.decode('utf-8-sig')
   except UnicodeDecodeError:errors.append(name+': non-text file');continue
   if any(pattern.search(text) for pattern in PRIVATE_PATHS+PRIVATE_MATERIAL):errors.append(name+': absolute host path, private material or device-specific wording')
-  if NAMING_PATTERN.search(text) or NAMING_PATTERN.search(name):errors.append(name+': prohibited product/model name')
+  if NAMING_PATTERN.search(text) or NAMING_PATTERN.search(name):
+   if THIRD_PARTY_NAMING_EXEMPT.get(name)==hashlib.sha256(data).hexdigest():upstream.append(name)
+   else:errors.append(name+': prohibited product/model name')
   if any(word.casefold() in text.casefold() for word in forbidden):errors.append(name+': forbidden identifying text')
  if errors:raise ValueError('Source privacy audit failed: '+'; '.join(errors))
+ return upstream
 
 
 def pin_installer(files,installer):
@@ -51,10 +67,16 @@ def pin_installer(files,installer):
   for name in receipt['installer_assets_sha256']:
    if archive.namelist().count(name)!=1:raise ValueError('Missing or duplicate installer asset: '+name)
    receipt['installer_assets_sha256'][name]=hashlib.sha256(archive.read(name)).hexdigest()
+  runtime=archive.read('usb-payload/phoenix/clean-boot-package.tar.gz')
+  with tarfile.open(fileobj=io.BytesIO(runtime),mode='r:gz') as bundle:
+   system=[m for m in bundle if m.isfile() and m.name.endswith('/payload/system.tar.gz')]
+   if system:
+    if len(system)!=1:raise ValueError('Ambiguous system bundle')
+    receipt['runtime_files_sha256']['system.tar.gz']=hashlib.sha256(bundle.extractfile(system[0]).read()).hexdigest()
  files['INPUTS.json']=(json.dumps(receipt,indent=2)+'\n').encode('utf-8')
 
 def create(source,output,forbidden=(),installer=None):
- files=entries(source);pin_installer(files,installer);audit(files,forbidden)
+ files=entries(source);pin_installer(files,installer);upstream=audit(files,forbidden)
  files['SHA256SUMS']=''.join(hashlib.sha256(data).hexdigest()+'  '+name+'\n' for name,data in sorted(files.items())).encode('ascii')
  output=Path(output)
  if output.exists():raise ValueError('Source output already exists')
@@ -66,7 +88,7 @@ def create(source,output,forbidden=(),installer=None):
  with zipfile.ZipFile(output) as archive:
   if archive.testzip() is not None:raise ValueError('Source ZIP failed integrity check')
  Path(str(output)+'.sha256').write_bytes((hashlib.sha256(output.read_bytes()).hexdigest()+'  '+output.name+'\n').encode('ascii'))
- return {'files':len(files),'bytes':output.stat().st_size,'runtime_images_included':False,'privacy_audit_passed':True}
+ return {'files':len(files),'bytes':output.stat().st_size,'runtime_images_included':False,'privacy_audit_passed':True,'third_party_naming_matches':upstream}
 
 if __name__=='__main__':
  import json

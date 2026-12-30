@@ -1,10 +1,14 @@
 import io
 import os
 from pathlib import Path
+import shutil
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import test_frontend  # register the controller before importing the HTML frontend
 import subtitles
 
 
@@ -42,6 +46,18 @@ def subtitle_tables():
 
 
 class SubtitleTests(unittest.TestCase):
+    def test_runtime_imports_without_a_separate_subtitle_update_target(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder)
+            for source in Path(__file__).parent.glob('*.py'):
+                if source.name != 'subtitles.py' and not source.name.startswith('test'):
+                    shutil.copyfile(source, target/source.name)
+            result = subprocess.run([sys.executable, '-I', '-B', '-c',
+                'import sys; sys.path.insert(0,sys.argv[1]); import html_frontend as h; '
+                'assert h.Subtitles.__module__ == "html_frontend"; assert "subtitles" not in sys.modules',
+                str(target)],capture_output=True,text=True,timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_pmt_subtitle_page_descriptors_survive_fragmented_sections(self):
         tracks=subtitles.teletext_tracks(subtitle_tables())
         self.assertEqual(tracks,[{'pid':258,'language':'fra','type':2,'page':0x888},

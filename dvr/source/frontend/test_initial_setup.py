@@ -24,6 +24,12 @@ class WelcomeTests(unittest.TestCase):
     def test_explicit_start_is_idempotent_while_running(self):
         self.gate.action();self.gate.action()
         self.launch.assert_called_once();self.assertEqual(self.gate.view()['state'],'running')
+    def test_running_scan_has_only_the_bottom_stop_action(self):
+        self.gate.action()
+        view=self.gate.view()
+        self.assertEqual(view['button'],'Stop scan')
+        self.assertEqual(view['choices'],[])
+
     def test_complete_requires_ok_and_stays_complete_after_restart(self):
         self.state(state='complete',mapped_count=12)
         (self.base/'firstboot-pending').unlink()

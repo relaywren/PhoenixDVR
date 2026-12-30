@@ -30,11 +30,12 @@ class Request {
     }
 }
 const html = fs.readFileSync(path.join(__dirname, 'menu.html'), 'utf8');
+element('brand').appendChild(new Element());
 const source = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]).join('\n');
 vm.runInNewContext(source, {
     document: { getElementById: element, createElement: () => new Element(),
         body: new Element(), documentElement: new Element(), addEventListener() {} },
-    window: { setInterval: (callback, delay) => intervals.push({ callback, delay }) },
+    window: { setInterval: (callback, delay) => intervals.push({ callback, delay }), setTimeout: () => 1, clearTimeout() {} },
     XMLHttpRequest: Request, Date, console
 });
 assert.equal(element('metaStatus').className, 'working');

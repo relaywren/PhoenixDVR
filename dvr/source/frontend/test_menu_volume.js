@@ -29,6 +29,7 @@ class Request {
     }
 }
 const intervals = [];
+element('brand').appendChild(new Element());
 const source = [...fs.readFileSync(path.join(__dirname, 'menu.html'), 'utf8')
     .matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]).join('\n');
 vm.runInNewContext(source, {
@@ -46,7 +47,7 @@ assert.equal(element('vol').className, 'show');
 assert.equal(element('volValue').textContent, '15');
 assert.equal(element('volBars').children.filter(bar => bar.className === 'on').length, 15);
 assert.equal(element('osdTime').textContent, 'LIVE');
-assert.equal(element('osdState').textContent, '');
+assert.equal(element('osdState').textContent, 'LIVE');
 now += 3100; poll();
 assert.equal(element('vol').className, '');
 assert.equal(element('osd').className, 'show'); // Initial programme information is still timed.

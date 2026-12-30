@@ -1,9 +1,46 @@
 # Phoenix Windows Device Setup
 
-Build56 is the clean installer package, including the tested drive-selection,
-read-only unmount and XFS formatting fixes. The owner confirmed physical drive
-formatting succeeds. The classic installer layout, confirmed Phoenix-folder-only
-reinstall flow and build55 DVR runtime/signed update are retained.
+Build70 retains build69 playback and corrects the release tests and source-build
+workflow. Tuner tests now consume active streams and check abandoned-reader cleanup
+separately. Source builders can restore MythCenter artwork/fonts from the verified
+companion installer with `tools/build-theme-packs.py`. Hygiene fixtures use synthetic
+timestamps while keeping non-UTC binary rejection covered.
+
+It retains fast direct-live tuning while the pause buffer builds in parallel,
+and the FF/RW clock fix that prevents jumps straight to a buffer boundary.
+First resume keeps the tuner's video window allocated while the buffered player
+takes over; servers that refuse window sharing fall back to an owned display.
+Picture retention needs box acceptance. Menu/Guide retain buffered playback with
+separate menu key focus and temporary muting for opaque menus. The web remote
+forwards buffered playback keys to the native player in order.
+
+It includes programme-image fallback to channel artwork in the web guide and
+enables Watch in VLC, playback app links and the channel playlist. Playback on
+phones/computers needs testing with the relevant app installed.
+
+It retains tuner Signal Strength and Quality percentages in TV diagnostics and
+web Settings. The volume button tester now automatically unmutes after it stops,
+preserving the volume level. It handles Save, Cancel and Retry without allowing
+the test receiver to save a muted state afterward. Ordinary user Mute is preserved.
+
+It retains playback mount cleanup and the remote volume configuration test
+(Volume UP, Volume DOWN, then MUTE). The PC updater
+uses the shutdown helper from the authenticated signed package, allowing older
+cores with the shutdown bug to upgrade. An older TV-menu updater may need this
+PC update once; subsequent TV-menu and PC updates use the corrected shutdown path.
+
+It includes the TV menu themes and mapped live-pause buffer, the three-second
+live-edge reserve, checked audio operations and a clear LIVE indicator. FF/RW cycle
+2x/5x/10x/20x/50x/80x muted frame-preview scans; Play returns to normal speed.
+These scans are not full-motion reverse video. Physical acceptance of the new
+integration and scan controls is pending. Settings > Themes offers Molten, Sapphire,
+High Contrast and MythCenter. Paired web Settings also manages themes and uploads.
+All seven native ARM components are freshly rebuilt for build70. The UTC
+Tvheadend r101 package and black text startup screen are retained from build69.
+
+For an existing DVR, extract the complete ZIP, run `PhoenixSetup.exe` and choose
+**Update my DVR** with the bundled build70 signed update. A fresh installation or
+drive format is not required. Keep the normal boot USB connected through reboot.
 
 Use this kit's updated setup USB and restart the setup environment to load it;
 an already paused RAM process continues using its old code. Source builds import
@@ -221,6 +258,18 @@ hardware validation. Offline tests do not establish device compatibility.
 
 See [docs/DESIGN.md](docs/DESIGN.md) for boot and storage constraints.
 
-The clean build56 distribution names the DVR update archive
-`phoenix-update-2026-12-27-build56.tar.gz`. This is a filename change; the
-verified signed contents and installed DVR version remain build55.
+The build70 distribution uses `phoenix-update-2026-12-30-build70.tar.gz`
+with matching signed metadata, runtime version and release filename. The earlier
+renamed-only archive is superseded for TV-menu updates.
+
+Build50 TV-menu compatibility: captions live in the existing `html_frontend.py`
+update target. The source-only `subtitles.py` re-export is not installed or sent
+as an update target. Existing signature and target allowlist checks remain.
+Release assembly verifies the real archived build50 worker accepts the signed
+package, the old TV-menu preparation path accepts it, and the signed version
+matches the published asset filename. No intermediate update is required.
+
+The power key toggles immediately, then requires one second without another
+power signal before it can toggle again. Held-key repeat signals extend that
+quiet interval. The controller enforces this with a monotonic in-memory timer;
+other keys remain responsive and standby is never restored across startup.

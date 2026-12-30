@@ -60,6 +60,31 @@ def copy_boot_overlay(source, root):
             (root/relative).chmod(0o755 if 'usr/local/' in relative.as_posix() else 0o644)
 
 
+def copy_system_payload(package, root):
+    """Stage optional signed system assets; package installation occurs at boot."""
+    manifest = json.loads((package/'MANIFEST.json').read_text())
+    digest = manifest.get('system_payload_sha256')
+    if not digest:
+        return
+    source = package/'payload/system.tar.gz'
+    if sha(source) != digest:
+        raise ValueError('System package bundle checksum differs')
+    allowed = {'phoenix-tvheadend.apk', 'phoenix-tvheadend-previous.apk',
+               'phoenix-tvheadend-package.json', 'phoenix-boot-splash.raw'}
+    with tarfile.open(source, 'r:gz') as archive:
+        members = archive.getmembers()
+        names = {m.name for m in members}
+        expected = {'usr/local/sbin/'+name for name in allowed}
+        if names != expected or len(members) != len(expected) or any(not m.isfile() or m.size > 64*1024**2 for m in members):
+            raise ValueError('Invalid system package bundle')
+        for member in members:
+            target = root/member.name
+            if target.is_symlink() or not target.resolve().is_relative_to(root.resolve()):
+                raise ValueError('Unsafe system asset destination')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(archive.extractfile(member).read()); target.chmod(0o644)
+
+
 def fingerprint_files(manifest, root, ignore_mismatch=False, replacements=None):
     """Resolve required files. Reference hashes/legacy override do not gate firmware."""
     result = []
@@ -226,6 +251,7 @@ def prepare(args):
     unpack(package/'payload/base-rootfs.tar.gz', root)
     unpack(package/'payload/apps.tar.gz', system)
     copy_boot_overlay(package/'project/source/boot/rootfs', root)
+    copy_system_payload(package, root)
     for folder in ('usr/local/bin', 'usr/local/sbin'):
         for path in (root/folder).iterdir(): path.chmod(0o755)
     renderer = module('phoenix_device_layout', package/'project/tools/render-device-config.py')

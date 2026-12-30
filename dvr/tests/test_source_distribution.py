@@ -54,6 +54,27 @@ def fixture(root):
 
 
 class DistributionTests(unittest.TestCase):
+    def test_theme_assets_import_from_the_pinned_system_companion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive, receipt = fixture(root)
+            with zipfile.ZipFile(archive) as z:
+                assets = {name:z.read(name) for name in z.namelist()}
+            key = 'usb-payload/phoenix/clean-boot-package.tar.gz'
+            with tarfile.open(fileobj=io.BytesIO(assets[key])) as t:
+                runtime = {m.name:t.extractfile(m).read() for m in t if m.isfile()}
+            pack = 'phoenix-theme-example.zip'
+            runtime['runtime/payload/system.tar.gz'] = tar_bytes({
+                'usr/local/sbin/'+pack:b'preserved binary theme assets',
+                'usr/local/sbin/other.bin':b'not a theme'})
+            assets[key] = tar_bytes(runtime)
+            receipt['installer_assets_sha256'][key] = imports.digest(assets[key])
+            with zipfile.ZipFile(archive, 'w') as z:
+                for name,data in assets.items():z.writestr(name,data)
+            imports.import_assets(archive, root/'inputs', receipt)
+            self.assertEqual((root/'inputs'/pack).read_bytes(), b'preserved binary theme assets')
+            self.assertFalse((root/'inputs/other.bin').exists())
+
     def test_import_verifies_and_extracts_only_selected_dependencies(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

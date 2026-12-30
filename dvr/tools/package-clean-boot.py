@@ -12,7 +12,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARIES = ('mkindex', 'phoenix-player', 'player-controls.so', 'player-status.so', 'player-livefile.so', 'tuner-manager', 'wifi-dma')
-FRONTEND = ('browser.py', 'initial_setup.py', 'frontend.py', 'html_frontend.py', 'epg_settings.py', 'wifi_settings.py', 'network_settings.py', 'update_settings.py', 'xmltv.py', 'version.txt', 'guide.py', 'guide.js', 'guide.css', 'menu.html', 'control.sh', 'html-control.sh', 'subtitles.py')
+FRONTEND = ('browser.py', 'initial_setup.py', 'frontend.py', 'html_frontend.py', 'epg_settings.py', 'wifi_settings.py', 'network_settings.py', 'update_settings.py', 'xmltv.py', 'version.txt', 'guide.py', 'guide.js', 'guide.css', 'menu.html', 'control.sh', 'html-control.sh')
 NATIVE_DIRS = {'tuner-manager': 'tuner-manager/', 'wifi-dma': 'wifi/'}
 MANAGER = ('autostart.sh', 'control.sh', 'launch.sh', 'sweep.py', 'capacity.py')
 
@@ -34,7 +34,7 @@ def pack(output, files):
             archive.addfile(item, io.BytesIO(data))
 
 
-def assemble(rootfs, dist, output, icons, logo, installer_package=None):
+def assemble(rootfs, dist, output, icons, logo, installer_package=None, system_bundle=None):
     rootfs, dist, output, icons, logo = map(Path, (rootfs, dist, output, icons, logo))
     bundle = output.with_suffix('.tar.gz')
     if output.exists() or bundle.exists():
@@ -96,6 +96,9 @@ def assemble(rootfs, dist, output, icons, logo, installer_package=None):
         shutil.copyfile(ROOT/'source/provision'/name, output/name)
     manifest = {'format': 1, 'id': output.name, 'rootfs_sha256': sha(rootfs),
                 'native': {n: sha(dist/n) for n in BINARIES}}
+    if system_bundle:
+        shutil.copyfile(system_bundle, output/'payload/system.tar.gz')
+        manifest['system_payload_sha256'] = sha(system_bundle)
     (output/'MANIFEST.json').write_text(json.dumps(manifest, indent=2)+'\n', encoding='utf-8', newline='\n')
     files = sorted(p for p in output.rglob('*') if p.is_file())
     (output/'SHA256SUMS').write_bytes(''.join(sha(p)+'  '+p.relative_to(output).as_posix()+'\n' for p in files).encode('ascii'))
@@ -116,5 +119,6 @@ if __name__ == '__main__':
     for name in ('rootfs', 'dist', 'output', 'icons', 'logo'):
         parser.add_argument('--'+name, type=Path, required=True)
     parser.add_argument('--installer-package', type=Path, help='Also write the USB installer form without the base image')
+    parser.add_argument('--system-bundle', type=Path, help='Verified optional system assets from package-system.py')
     args = parser.parse_args()
-    print('RUNTIME_PACKAGE_CREATED', assemble(args.rootfs, args.dist, args.output, args.icons, args.logo, args.installer_package))
+    print('RUNTIME_PACKAGE_CREATED', assemble(args.rootfs, args.dist, args.output, args.icons, args.logo, args.installer_package, args.system_bundle))

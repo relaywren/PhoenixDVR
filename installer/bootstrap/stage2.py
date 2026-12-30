@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Initial installation only. Runs from RAM; eMMC always mounted read-only."""
+"""Initial installation only. Runs from RAM; eMMC always mounted read-only.
+
+The one eMMC write is the boot splash picture (boot_splash.py), after cutover."""
 import base64,importlib.machinery,importlib.util,json,os,re,secrets,shutil,subprocess,sys,tarfile,time
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo,ZoneInfoNotFoundError
 sys.path.insert(0,str(Path(__file__).parent))
+import boot_splash
 import harvest
 import slots
 USB=Path('/mnt/phoenix-usb');DISK=Path('/mnt/recording-disk');STOCK_ROOT=Path('/mnt/phoenix-stock-root')
@@ -415,6 +418,28 @@ def hydrate_base_rootfs(package,source):
     return target
 
 
+def splash_image():
+    # Read once, right after the checksum pass; older payloads have no picture.
+    path=USB/'phoenix/boot-splash.raw'
+    if not path.exists():return None
+    data=path.read_bytes()
+    listed=[line.split()[0] for line in (USB/'phoenix/SHA256SUMS').read_text().splitlines() if line.endswith(' phoenix/boot-splash.raw')]
+    # Only a picture covered by the verified checksum list is used.
+    return data if listed==[harvest.sha(path)] else None
+
+
+def install_splash(image):
+    # Cosmetic: report the result, never stop or undo a committed installation.
+    if image is None:return 'not-included'
+    # Automatic backups of both picture partitions: on the HDD beside the settings,
+    # and on the setup USB so a copy survives a later reinstall.
+    backups=[DISK/'phoenix-pvr/backups/boot-splash',USB/'phoenix/backups/boot-splash']
+    try:result=boot_splash.install(image,backups=backups)
+    except Exception as error:result='skipped: '+type(error).__name__
+    event('progress',message=boot_splash.MESSAGES.get(result,'The start-up picture was left unchanged ('+result+')'))
+    return result
+
+
 def finish_committed(work,receipt,expected,usb_manifest,kernel_slot,root_slot):
     def write_boot():
         ensure_usb(usb_manifest)
@@ -448,7 +473,7 @@ def main():
     def verify_usb():
         device=locate_usb();run('sha256sum','-c','phoenix/SHA256SUMS',cwd=USB,stdout=subprocess.DEVNULL);return device
     usbdev=retry_step('usb-checksums','USB files could not be verified. Check the USB connection and restore the correct prepared payload, then Retry. Checksums remain required.',verify_usb)
-    usb_manifest=harvest.sha(USB/'phoenix/SHA256SUMS')
+    usb_manifest=harvest.sha(USB/'phoenix/SHA256SUMS');splash=splash_image()
     # Work in RAM until firmware hashes are known and the operator approves HDD writes.
     package_root=Path('/var/lib/phoenix/package');package_root.mkdir()
     unpack(USB/'phoenix/clean-boot-package.tar.gz',package_root)
@@ -537,6 +562,7 @@ def main():
     # PhoenixSetup saves the boot entry on the PC and shows how to reach the box.
     receipt['boot_entry']=slots.name('b',kernel_slot,root_slot);receipt['boot_script']=expected.decode('ascii')
     receipt['hostname']=config['hostname'];receipt['network']=network_summary(config.get('network'))
+    receipt['boot_splash']=install_splash(splash)
     finish_committed(work,receipt,expected,usb_manifest,kernel_slot,root_slot)
 
 

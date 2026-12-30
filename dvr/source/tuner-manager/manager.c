@@ -57,9 +57,13 @@ struct slot {
     unsigned bandwidth;   /* MHz: 7 in Australia, 8 in most of Europe */
     unsigned pid_limit;   /* PID channels opened before NEXUS refused one (0 = none refused) */
     struct profile prof;  /* owned copy; profile points here while active */
+    int strength,quality; /* vendor readings 0-1000 while locked; -1 = no reading */
 };
 static struct slot slots[SLOTS];
 static int (*frontend_tune)(void *),(*frontend_lock)(void *);
+/* Optional signal readings, 0-1000 (tenths of a percent). Like tune and lock, each tuner
+ * is only read on its own worker thread, and only while it holds a lock. */
+static int (*frontend_strength)(void *),(*frontend_quality)(void *);
 static int (*parser_connect)(void *,void *);
 static void (*open_defaults)(void *),(*pid_defaults)(void *),(*add_defaults)(void *);
 static void (*get_settings)(void *,void *);
@@ -142,6 +146,15 @@ static int filter_pat(unsigned char *q,const struct profile *p,unsigned *cc) {
     memset(q,0xff,188);q[0]=0x47;q[1]=0x40;q[2]=0;q[3]=(unsigned char)(0x10|((*cc)++&15));q[4]=0;
     memcpy(q+5,section,sizeof section);return 1;
 }
+/* Refresh the slot's signal readings (after a lock, on this slot's worker only). */
+static void read_signal(struct slot *s) {
+    int st=frontend_strength?frontend_strength(s->module):-1,q=frontend_quality?frontend_quality(s->module):-1;
+    if(st<0||st>1000)st=-1;
+    if(q<0||q>1000)q=-1;
+    pthread_mutex_lock(&mu);s->strength=st;s->quality=q;pthread_mutex_unlock(&mu);
+}
+/* One reading as JSON: a whole percent, or null when there is none. */
+static void percent_json(char *b,size_t n,int v) {if(v<0)snprintf(b,n,"null");else snprintf(b,n,"%d",(v+5)/10);}
 #include "live.h"
 #include "psi.h"
 static struct psi_state psi_states[SLOTS];
@@ -170,7 +183,7 @@ static int session(struct slot *s) {
     struct psi_state *st=&psi_states[s->id];memset(st,0,sizeof *st);
     struct live_av av;struct live_dec dec;void *extra_pcr=NULL;int live_failures=0;
     memset(&av,0,sizeof av);memset(&dec,0,sizeof dec);
-    if(s->live)atomic_store(&live_want,s->live==1);
+    if(s->live){atomic_store(&live_hold_want,0);atomic_store(&live_want,s->live==1);atomic_store(&live_freeze_want,0);}
     log_slot("ALLOCATE",s,0);heartbeat(s);
     m[0x38/4]=p->frequency/1000;m[0x40/4]=s->bandwidth;
     if(frontend_tune(s->module)){rc=8;goto cleanup;}
@@ -179,8 +192,11 @@ static int session(struct slot *s) {
         heartbeat(s);int v=frontend_lock(s->module);
         if(v==1){locked=1;break;}if(v<0){rc=-10;goto cleanup;}
     }
+    if(locked)read_signal(s);
     if(s->mode==MODE_LOCK){
-        char b[96];int n=snprintf(b,sizeof b,"{\"frequency\":%u,\"bandwidth\":%u,\"locked\":%d}\n",p->frequency,s->bandwidth,locked);
+        char b[160],sp[8],qp[8];percent_json(sp,sizeof sp,s->strength);percent_json(qp,sizeof qp,s->quality);
+        int n=snprintf(b,sizeof b,"{\"frequency\":%u,\"bandwidth\":%u,\"locked\":%d,\"strength\":%s,\"quality\":%s}\n",
+                       p->frequency,s->bandwidth,locked,sp,qp);
         reply(s->fd,200,"application/json",b,(size_t)n);headers=1;goto cleanup;
     }
     if(!locked){rc=9;goto cleanup;}
@@ -247,7 +263,7 @@ static int session(struct slot *s) {
     pthread_mutex_lock(&mu);s->state=2;pthread_mutex_unlock(&mu);
     log_slot("STREAMING",s,0);
     unsigned char output[1316];unsigned used=0,patcc=0;pending=0;
-    long last=tick(),report=last;
+    long last=tick(),report=last,sampled=last;
     unsigned long long total=0;
     while(!stopping && !gone(s->fd)) {
         heartbeat(s);long now=tick();
@@ -279,13 +295,17 @@ static int session(struct slot *s) {
         }
         if(s->live)live_apply(&dec,&av,p,pid,&extra_pcr,parser,ps,&live_failures);
         pthread_mutex_lock(&mu);s->bytes=total;pthread_mutex_unlock(&mu);
-        if(now-report>=60){log_slot("HEARTBEAT",s,0);report=now;}
+        if(now-sampled>=5){read_signal(s);sampled=now;}
+        if(now-report>=60){
+            log_slot("HEARTBEAT",s,0);report=now;
+            fprintf(stderr,"MANAGER_SIGNAL TUNER=%d STRENGTH=%d QUALITY=%d\n",s->id+1,s->strength,s->quality);
+        }
         pause_ms(10);
     }
 cleanup:
     pthread_mutex_lock(&mu);s->state=3;pthread_mutex_unlock(&mu);heartbeat(s);
     if(!headers && rc && !stopping)error_reply(s->fd,503,"Tuner unavailable; inspect manager status\n");
-    if(dec.allocated||dec.vstarted)live_stop(&dec);
+    if(dec.allocated||dec.display_allocated||dec.vstarted)live_stop(&dec);
     if(extra_pcr)pid_close(extra_pcr);
     if(running)pump_stop(pump);
     if(pump)remove_all(pump);
@@ -304,7 +324,7 @@ static void *worker(void *arg) {
         int rc=stopping?0:session(s);
         close(fd);
         pthread_mutex_lock(&mu);
-        s->fd=-1;s->last_error=rc;s->state=rc<0?4:0;s->profile=NULL;s->beat=tick();
+        s->fd=-1;s->last_error=rc;s->state=rc<0?4:0;s->profile=NULL;s->beat=tick();s->strength=s->quality=-1;
         pthread_mutex_unlock(&mu);
         if(stopping)break;
     }
@@ -419,22 +439,25 @@ static void handle_request(int fd) {
     char *query=strchr(path,'?');if(query)*query=0;   /* ?v=... lets Tvheadend force a reload */
     if(!strcmp(path,"/muxes.m3u")) {send_playlist(fd);close(fd);return;}
     if(!strcmp(path,"/status")) {
-        char b[2048];size_t at=0;
+        char b[3072];size_t at=0;
         at+=(size_t)snprintf(b+at,sizeof b-at,"{\"version\":1,\"slots\":[");
         pthread_mutex_lock(&mu);
         for(int i=0;i<SLOTS;i++){
-            struct slot *s=&slots[i];
-            at+=(size_t)snprintf(b+at,sizeof b-at,"%s{\"tuner\":%d,\"state\":\"%s\",\"mode\":\"%s\",\"frequency\":%u,\"bandwidth\":%u,\"sid\":%u,\"pids\":%u,\"pid_limit\":%u,\"bytes\":%llu,\"error\":%d,\"generation\":%u}",
-                i?",":"",i+1,states[s->state],s->mode==MODE_MUX?"mux":s->mode==MODE_LOCK?"lock":"service",
+            struct slot *s=&slots[i];char sp[8],qp[8];percent_json(sp,sizeof sp,s->strength);percent_json(qp,sizeof qp,s->quality);
+            at+=(size_t)snprintf(b+at,sizeof b-at,"%s{\"tuner\":%d,\"state\":\"%s\",\"mode\":\"%s\",\"live\":%d,\"frequency\":%u,\"bandwidth\":%u,\"sid\":%u,\"pids\":%u,\"pid_limit\":%u,\"bytes\":%llu,\"error\":%d,\"generation\":%u,\"strength\":%s,\"quality\":%s,\"strength_raw\":%d,\"quality_raw\":%d}",
+                i?",":"",i+1,states[s->state],s->mode==MODE_MUX?"mux":s->mode==MODE_LOCK?"lock":"service",s->live,
                 s->profile?s->profile->frequency:0,s->bandwidth,s->profile?s->profile->sid:0,s->profile?s->profile->count:0,
-                s->pid_limit,s->bytes,s->last_error,s->generation);
+                s->pid_limit,s->bytes,s->last_error,s->generation,sp,qp,s->strength,s->quality);
         }
         pthread_mutex_unlock(&mu);
         at+=(size_t)snprintf(b+at,sizeof b-at,"]}\n");reply(fd,200,"application/json",b,at);close(fd);return;
     }
     if(!strncmp(path,"/led/",5)||!strncmp(path,"/gpio/",6)){led_request(fd,path);return;}
     if(!strcmp(path,"/decode/off")){live_decode_request(fd,0);return;}
+    if(!strcmp(path,"/decode/hold")){live_hold_request(fd);return;}
     if(!strcmp(path,"/decode/on")){live_decode_request(fd,1);return;}
+    if(!strcmp(path,"/decode/freeze")){live_freeze_request(fd,1);return;}
+    if(!strcmp(path,"/decode/thaw")){live_freeze_request(fd,0);return;}
     unsigned f=0,sid=0,bw=7;int live=0,mode=MODE_SERVICE;
     if(!parse_target(path,&f,&sid,&bw,&live,&mode)){error_reply(fd,404,"Unknown endpoint or invalid frequency\n");close(fd);return;}
     pthread_mutex_lock(&mu);
@@ -453,6 +476,8 @@ __attribute__((unused)) static int manager(void *z) {   /* main() is left out of
     RESOLVE(init,z,"DTV_frontend_init");RESOLVE(module,z,"DTV_frontend_GetTunerModule");
     RESOLVE(frontend_tune,z,"DTV_frontend_Tune");RESOLVE(frontend_lock,z,"DTV_frontend_GetLockStatus");
     *(void **)(&gpio_set)=dlsym(z,"yhw_gpio_setOutputValue");   /* optional: front-panel LEDs */
+    *(void **)(&frontend_strength)=dlsym(z,"DTV_frontend_GetStrength");   /* optional: signal readings */
+    *(void **)(&frontend_quality)=dlsym(z,"DTV_frontend_GetQuality");
     RESOLVE(parser_connect,z,"DTV_frontend_ConnectParserBand");expected=dlsym(z,"MXL101SF_HY_Tune");if(!expected)return 20;
     RESOLVE(open_defaults,RTLD_DEFAULT,"NEXUS_Recpump_GetDefaultOpenSettings");
     RESOLVE(pid_defaults,RTLD_DEFAULT,"NEXUS_PidChannel_GetDefaultSettings");
@@ -471,7 +496,7 @@ __attribute__((unused)) static int manager(void *z) {   /* main() is left out of
     if(bind(listener,(void *)&address,sizeof address)||listen(listener,16)){close(listener);return 41;}
     alarm(60);int rc=init();fflush(NULL);if(rc){close(listener);return 5;}
     for(int i=0;i<SLOTS;i++){
-        slots[i].id=i;slots[i].fd=-1;slots[i].module=module(i+1);
+        slots[i].id=i;slots[i].fd=-1;slots[i].strength=slots[i].quality=-1;slots[i].module=module(i+1);
         U *m=slots[i].module;
         if(!m||m[0]!=1||m[0x74/4]!=(U)expected){close(listener);return 7;}
     }

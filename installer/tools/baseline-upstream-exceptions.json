@@ -166,6 +166,14 @@
         "Personal/local build path"
       ],
       "origin": "Unmodified signed Alpine xfsprogs 7.0.1-r0 ARMv7 APK; upstream debug metadata and generic buildozer path."
+    },
+    {
+      "artifact_suffix": "phoenix-tvheadend-previous.apk!/usr/bin/tvheadend",
+      "sha256": "665f38cb1b538cff166568d5950684042dfe460f5023300599ab976e87772052",
+      "problems": [
+        "Personal/local build path"
+      ],
+      "origin": "Unchanged signed Alpine rollback package; upstream build metadata is retained byte-for-byte."
     }
   ]
 }

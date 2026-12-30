@@ -19,6 +19,28 @@ def elf(debug=False):
  return bytes(b)
 
 class HygieneTests(unittest.TestCase):
+ def test_non_utc_timestamps_in_ascii_and_wide_binaries_are_rejected(self):
+  for header in (pe(),elf()):
+   for stamp in ('2001-02-03T04:05:06+1100','2001-02-03T04:05:06+11:00','2001-02-03 04:05:06.123-0530'):
+    for encoding in ('ascii','utf-16-le'):
+     self.assertIn('Non-UTC timestamp in binary',audit.inspect_binary(header+stamp.encode(encoding),'program'))
+ def test_utc_timestamps_are_accepted_and_reviewed_text_cannot_exempt_timezone(self):
+  for stamp in (b'2001-02-03T00:00:00+0000',b'2001-02-03T00:00:00+00:00',b'2001-02-03T00:00:00Z'):
+   self.assertEqual(audit.inspect_binary(elf()+stamp,'program'),[])
+  with tempfile.TemporaryDirectory() as d:
+   path=Path(d)/'usr/bin/tvheadend';path.parent.mkdir(parents=True)
+   data=elf()+b'2001-02-03T04:05:06+1100';path.write_bytes(data)
+   with patch.object(audit,'TVH_REVIEWED_TEXT',{hashlib.sha256(data).hexdigest()}):
+    self.assertFalse(audit.verify([path])['passed'])
+ def test_reviewed_upstream_text_never_exempts_binary_debug_metadata(self):
+  with tempfile.TemporaryDirectory() as d:
+   path=Path(d)/'usr/bin/tvheadend';path.parent.mkdir(parents=True)
+   data=elf(True)+audit.NAMING_TERMS[0];path.write_bytes(data)
+   with patch.object(audit,'TVH_REVIEWED_TEXT',{hashlib.sha256(data).hexdigest()}):
+    result=audit.verify([path]);self.assertFalse(result['passed'])
+    self.assertTrue(any(e['problem']=='ELF section .debug_info' for e in result['errors']))
+    self.assertEqual(len(result['upstream_naming_matches']),1)
+   path.write_bytes(data+b'changed');self.assertFalse(audit.verify([path])['passed'])
  def test_prohibited_names_in_readme_nested_payload_and_wide_executable_fail(self):
   for term in audit.NAMING_TERMS:
    with tempfile.TemporaryDirectory() as d:

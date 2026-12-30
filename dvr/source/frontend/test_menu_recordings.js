@@ -30,11 +30,12 @@ class Request {
     }
 }
 const html = fs.readFileSync(path.join(__dirname, 'menu.html'), 'utf8');
+element('brand').appendChild(new Element());
 const source = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]).join('\n');
 const document = { getElementById: element, createElement: () => new Element(),
     createTextNode: text => ({ textContent: text }), body: new Element(), documentElement: new Element(),
     addEventListener: (event, callback) => { if (event === 'keydown') { keydown = callback; } } };
-vm.runInNewContext(source, { document, window: { setInterval: (cb, delay) => intervals.push({ cb, delay }) },
+vm.runInNewContext(source, { document, window: { setInterval: (cb, delay) => intervals.push({ cb, delay }), setTimeout: () => 1, clearTimeout() {} },
     XMLHttpRequest: Request, Date, console });
 const press = (keyCode, repeat = false) => keydown({ keyCode, repeat, preventDefault() {} });
 const poll = () => intervals.find(i => i.delay === 3000).cb();

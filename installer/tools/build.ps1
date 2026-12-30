@@ -18,8 +18,9 @@ $scripts=Join-Path $Output 'scripts'
 New-Item -ItemType Directory -Force -Path $scripts | Out-Null
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'src\format-usb.ps1') -Destination (Join-Path $scripts 'format-usb.ps1') -Force
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'src\update.py') -Destination (Join-Path $scripts 'update.py') -Force
+Copy-Item -LiteralPath (Join-Path $sourceRoot 'bootstrap\boot_splash.py') -Destination (Join-Path $scripts 'boot_splash.py') -Force
 $hashFile=Join-Path $Output 'ScriptHashes.cs'
-$hashSource='namespace PhoenixSetup{static class ScriptHashes{public const string FormatUsb="'+(Get-Sha (Join-Path $scripts 'format-usb.ps1'))+'";public const string UpdateWorker="'+(Get-Sha (Join-Path $scripts 'update.py'))+'";}}'
+$hashSource='namespace PhoenixSetup{static class ScriptHashes{public const string FormatUsb="'+(Get-Sha (Join-Path $scripts 'format-usb.ps1'))+'";public const string UpdateWorker="'+(Get-Sha (Join-Path $scripts 'update.py'))+'";public const string BootSplash="'+(Get-Sha (Join-Path $scripts 'boot_splash.py'))+'";}}'
 [IO.File]::WriteAllText($hashFile,$hashSource,(New-Object Text.UTF8Encoding($false)))
 
 # Application manifest: Windows asks for administrator when Phoenix Setup starts (it formats USB
@@ -29,7 +30,7 @@ $manifest=Join-Path $Output 'app.manifest'
 $manifestXml=@'
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="2026.12.27.5601" processorArchitecture="amd64" name="Phoenix.Setup" type="win32"/>
+  <assemblyIdentity version="2026.12.30.7001" processorArchitecture="amd64" name="Phoenix.Setup" type="win32"/>
   <description>Phoenix Setup</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security><requestedPrivileges><requestedExecutionLevel level="requireAdministrator" uiAccess="false"/></requestedPrivileges></security>
@@ -41,11 +42,11 @@ $manifestXml=@'
 '@
 [IO.File]::WriteAllText($manifest,$manifestXml,(New-Object Text.UTF8Encoding($false)))
 if ($FactoryTest) {
-  $manifestXml=$manifestXml.Replace('2026.12.27.5601','2026.12.15.4402')
+  $manifestXml=$manifestXml.Replace('2026.12.30.7001','2026.12.15.4402')
   [IO.File]::WriteAllText($manifest,$manifestXml,(New-Object Text.UTF8Encoding($false)))
 }
 if ($Legacy) {
-  $manifestXml=$manifestXml.Replace('2026.12.27.5601','2026.12.17.4413')
+  $manifestXml=$manifestXml.Replace('2026.12.30.7001','2026.12.17.4413')
   [IO.File]::WriteAllText($manifest,$manifestXml,(New-Object Text.UTF8Encoding($false)))
 }
 $testManifest=Join-Path $Output 'app-checks.manifest'
@@ -102,6 +103,6 @@ $ui=Start-Process -FilePath $checks -ArgumentList '--ui-self-test' -WindowStyle 
 if (-not $ui.WaitForExit(10000)) {Stop-Process -Id $ui.Id;throw 'UI discovery responsiveness test hung'}
 if ($ui.ExitCode -ne 0) {throw 'UI responsiveness test failed; see ui-self-test.json'}
 if ($env:PHOENIX_KEEP_CHECKS -ne '1') {Remove-Item -LiteralPath $checks,$testManifest -Force}
-Write-Output "Built and tested: $exe (with scripts\format-usb.ps1 and scripts\update.py)"
+Write-Output "Built and tested: $exe (with scripts\format-usb.ps1, scripts\update.py and scripts\boot_splash.py)"
 
 & (Join-Path $sourceRoot 'tests\test-format-usb.ps1') -ReportPath (Join-Path $Output 'format-tests.json')

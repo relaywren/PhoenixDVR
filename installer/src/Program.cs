@@ -36,10 +36,10 @@ namespace PhoenixSetup {
 #elif LEGACY_SETUP
   public const string App="build44-legacy";
 #else
-  public const string App="build56";
+  public static readonly string App=LearningRelease.Version.Substring(LearningRelease.Version.LastIndexOf('-')+1);
 #endif
   public const bool UnifiedDefault=true;
-  public const string Phoenix="2026.12.27-build55";
+  public const string Phoenix=LearningRelease.Version;
  }
  public static class TimeZones {
   // Windows time zone ids mapped to the IANA names the box uses. Unknown zones fall back to Sydney.

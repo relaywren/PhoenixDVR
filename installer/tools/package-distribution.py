@@ -1,5 +1,5 @@
 """Publish a bare installer ZIP and keep development material in a separate ZIP."""
-import argparse,hashlib,json,shutil,zipfile,subprocess,sys,importlib.util
+import argparse,hashlib,json,re,shutil,zipfile,subprocess,sys,importlib.util
 from pathlib import Path
 
 def sha(path):
@@ -27,6 +27,23 @@ def validate_payload(payload):
   path=payload/entry['Path']
   if path.stat().st_size!=entry['Bytes'] or sha(path)!=entry['Sha256']:raise ValueError('Payload manifest mismatch: '+entry['Path'])
 
+def validate_release_labels(source,version,filename):
+ source=Path(source)
+ if json.loads((source/'PROJECT.json').read_text())['version']!=version:
+  raise ValueError('Project label differs from signed update')
+ program=(source/'src/Program.cs').read_text()
+ if not re.search(r'Phoenix\s*=\s*LearningRelease.Version\s*;',program) or not re.search(r'App\s*=\s*LearningRelease.Version.Substring',program):
+  raise ValueError('Setup footer must derive labels from LearningRelease.Version')
+ pin=(source/'src/LearningRelease.cs').read_text()
+ if not re.search(r'Version\s*=\s*"'+re.escape(version)+r'"',pin):
+  raise ValueError('Installer label differs from signed update')
+ readme=(source/'README.md').read_text()
+ assets=re.findall(r'phoenix-update-\d{4}-\d{2}-\d{2}-build\d+\.tar\.gz',readme)
+ builds=re.findall(r'bundled build(\d+) signed update',readme)
+ if not assets or any(asset!=filename for asset in assets) or any('build'+build!=version.rsplit('-',1)[-1] for build in builds):
+  raise ValueError('README update instructions differ from bundled update')
+
+
 def publish(exe,payload,source,upstream,destination,name,update=None,legacy=False):
  exe,payload,source,upstream,destination=map(Path,(exe,payload,source,upstream,destination))
  validate_payload(payload)
@@ -35,16 +52,19 @@ def publish(exe,payload,source,upstream,destination,name,update=None,legacy=Fals
  folder=destination/name;installer=destination/(name+'.zip');development=destination/(name+'-development.zip')
  if any(p.exists() for p in (folder,installer,development)):raise ValueError('Release output already exists')
  scripts=exe.parent/'scripts'
- for script in ('format-usb.ps1','update.py'):
+ for script in ('format-usb.ps1','update.py','boot_splash.py'):
   if not (scripts/script).is_file():raise ValueError('Missing helper script beside the EXE: scripts/'+script)
  if update:
   update=Path(update)
   if not update.name.startswith('phoenix-update-') or not update.name.endswith('.tar.gz'):raise ValueError('Invalid bundled update filename')
   spec=importlib.util.spec_from_file_location('release_updater',source/'src/update.py');worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
-  worker.package(update,key=source/'src/update-public-key.json')
+  update_manifest,_=worker.package(update,key=source/'src/update-public-key.json')
+  release=re.fullmatch(r'phoenix-update-(\d{4})-(\d{2})-(\d{2})-build(\d+)\.tar\.gz',update.name)
+  if release and update_manifest['version']!='{}.{}.{}-build{}'.format(*release.groups()):raise ValueError('Bundled update filename differs from its signed version')
+  validate_release_labels(source,update_manifest['version'],update.name)
  folder.mkdir();shutil.copy2(exe,folder/'PhoenixSetup.exe');shutil.copytree(payload,folder/'usb-payload')
  (folder/'scripts').mkdir()
- for script in ('format-usb.ps1','update.py'):shutil.copy2(scripts/script,folder/'scripts'/script)
+ for script in ('format-usb.ps1','update.py','boot_splash.py'):shutil.copy2(scripts/script,folder/'scripts'/script)
  if update:shutil.copy2(update,folder/update.name)
  if (source/'README.md').is_file():shutil.copy2(source/'README.md',folder/'README.md')
  role=('One installer for setup, signed updates, repair and advanced tools.\n'

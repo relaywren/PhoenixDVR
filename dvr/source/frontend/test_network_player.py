@@ -48,6 +48,8 @@ class Peer:
         try:
             self.sock, _ = self.listener.accept()
             self.sock.settimeout(3)
+            # Keep deliberately small loopback fragments independent of delayed ACKs.
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             while True:
                 size = struct.unpack('>I', self.exact(4))[0]
                 request = htsp.decode(self.exact(size))

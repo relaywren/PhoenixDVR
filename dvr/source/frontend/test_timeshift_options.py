@@ -107,6 +107,7 @@ class OptionsTests(unittest.TestCase):
 
     def shift(self):
         ts = Mock(spec=hf.Timeshift)
+        ts.stream = STREAM
         ts.source = hf.MANAGER + '/live/191625000/1'
         ts.api = self.menu.api
         ts.running.return_value = True
@@ -225,7 +226,7 @@ class BufferTests(unittest.TestCase):
         ts = hf.Timeshift(None, folder=self.root)
         ts.writer = Mock(); ts.writer.is_alive.return_value = True
         self.assertFalse(ts.begin(STREAM))
-        ts.writer.join.assert_called_once_with(15)
+        ts.writer.join.assert_called_once_with(2)
 
     def test_changing_channel_releases_old_capture_before_starting_new_one(self):
         ts = hf.Timeshift(None, folder=self.root, launch_index=lambda *a: None)
@@ -235,7 +236,7 @@ class BufferTests(unittest.TestCase):
         other = '/stream/channel/' + 'b'*32 + '?profile=pass'
         with patch.object(hf.threading, 'Thread') as thread:
             self.assertTrue(ts.begin(other))
-        old.join.assert_called_once_with(15)
+        old.join.assert_called_once_with(2)
         thread.return_value.start.assert_called_once()
         self.assertEqual(ts.stream, other)
         self.assertFalse((self.root/'live.ts').exists())

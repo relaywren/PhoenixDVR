@@ -31,6 +31,9 @@ def create(package,output,base_output):
    return source.extractfile(m).read()
   original=json.loads(read('MANIFEST.json'))
   kept={name:read(name) for name in REQUIRED}
+  if original.get('system_payload_sha256'):
+   kept['payload/system.tar.gz']=read('payload/system.tar.gz')
+   if digest(kept['payload/system.tar.gz'])!=original['system_payload_sha256']:raise ValueError('System bundle checksum mismatch')
   for name,m in members.items():
    relative=Path(name).relative_to(root).as_posix()
    if m.isfile() and relative.startswith('project/source/boot/rootfs/') and relative!='project/source/boot/rootfs/etc/hostname':kept[relative]=read(relative)
@@ -42,6 +45,7 @@ def create(package,output,base_output):
   catalog={'downloads':{'fonts':[{'name':f['name'],'sha256':f['sha256']} for f in catalog['downloads']['fonts']]},'target_firmware':{'module_sha256':catalog['target_firmware']['module_sha256']}}
   kept['project/dependencies/catalog.json']=(json.dumps(catalog,separators=(',',':'))+'\n').encode()
   manifest={'format':1,'id':original['id'],'rootfs_sha256':digest(base)}
+  if original.get('system_payload_sha256'):manifest['system_payload_sha256']=original['system_payload_sha256']
   kept['MANIFEST.json']=(json.dumps(manifest,separators=(',',':'))+'\n').encode()
   # The installer materializes this shared file before normal package verification.
   sums={name:digest(data) for name,data in kept.items()};sums['payload/base-rootfs.tar.gz']=digest(base)

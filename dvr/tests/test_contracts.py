@@ -1,4 +1,5 @@
 import importlib.util
+import hashlib
 import json
 import re
 import unittest
@@ -10,10 +11,18 @@ ROOT = Path(__file__).resolve().parents[1]
 class ContractTests(unittest.TestCase):
     def test_own_names_have_no_old_brand_except_documented_external_identifiers(self):
         exceptions = json.loads((ROOT/'docs/vendor-references.json').read_text())['code_exceptions']
+        spec = importlib.util.spec_from_file_location('contract_export', ROOT/'tools/package-source.py')
+        exporter = importlib.util.module_from_spec(spec); spec.loader.exec_module(exporter)
         pattern = re.compile('fet' + 'ch', re.I)
         for path in (p for folder in ('source','tools','build','tests') for p in (ROOT/folder).rglob('*')):
+            if '__pycache__' in path.parts or path.suffix in ('.pyc', '.pyo'):
+                continue
             self.assertFalse(pattern.search(path.name), str(path))
             if not path.is_file() or path.suffix == '.png':
+                continue
+            expected = exporter.THIRD_PARTY_NAMING_EXEMPT.get(path.relative_to(ROOT).as_posix())
+            if expected:
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), expected)
                 continue
             text = path.read_text(encoding='utf-8')
             for literal in exceptions.get(path.relative_to(ROOT).as_posix(), {}):

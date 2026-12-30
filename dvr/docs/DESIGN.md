@@ -1,5 +1,16 @@
 # Runtime design
 
+Build69 restores direct-live tuning while the map builds in parallel, removing
+the buffer-prefill startup delay. First resume stops the tuner decoder while
+retaining its separately owned video window; mapped playback binds to that
+window. The native player uses an owned display if the server refuses sharing.
+Actual picture retention needs box acceptance. FF/RW reject stale loop clock
+samples after key input, preventing unsigned elapsed-time underflow from jumping
+to buffer boundaries. Menu/Guide retain buffered playback, with session-owned input focus and temporary
+audio muting for opaque menus. Saved mute, volume and pause are unchanged by
+menu focus. See MAPPED-STREAM-PROTOTYPE.md for the transport and native feature
+requirements; hardware acceptance of this startup path is pending.
+
 ## Channel and playback configuration
 
 Settings separates Channel Configuration, Live TV and Remote Control. Channel
@@ -7,6 +18,19 @@ enable changes use TVHeadend UUID updates and invalidate cached guide state.
 The administration list requests `channel/grid` with `all=1`, including disabled
 channels on every page and after toggling. Viewing lists retain their normal
 enabled-channel filtering.
+
+At the end of full, resumed or partial channel configuration, mapped channels
+whose linked services are all identified as radio/audio-only are disabled by
+default. The rule uses the broadcast service type or Tvheadend's Radio
+classification, not station names or channel numbers. Mixed TV/radio links,
+missing service metadata and channels from other networks are preserved. It
+does not re-enable TV channels the owner disabled. Hidden channels remain in
+Enable / Disable Channels for manual control; no channels or recordings are
+deleted. Completion counts exclude newly hidden audio-only channels.
+
+Configuration actions and manual enable/disable changes invalidate the frontend's
+channel list and cached guide windows/events so hidden channels do not linger in
+normal selection lists.
 Rescanning checks recording conflicts and reuses the setup workflow. Stopped or
 incomplete scans can map retained services; partial capacity approval includes
 only successfully checked multiplexes.
@@ -64,12 +88,36 @@ physical remote controls and on-screen playback remain to be accepted.
 
 ## Volume keys and direct live audio
 
+Playback bind detection reads `/proc/self/mountinfo`, including same-filesystem
+bind mounts that a stat-based mountpoint check can miss. A frontend restart reuses
+existing binds instead of stacking another layer. Shutdown drains legacy media
+bind stacks after services/decoders stop, using bounded normal unmounts. Busy
+mounts still abort before storage is unmounted; no lazy or forced unmount is used.
+
+Before activation, the RAM updater re-verifies the package checksum, signature
+and payload hashes, then runs its data-stop shell helper from a private RAM
+directory when supplied. Thus a new PC updater can stop an older core using
+the corrected shutdown order before exchanging cores. Old packages without
+that helper retain the installed-script path. All identity, staged-core,
+credential and recording guards still precede shutdown. An older TV-menu
+worker cannot gain this behavior until updated; affected old cores use the
+new PC updater once. The helper is removed after shutdown or failure.
+
 When settings/volume-keys is absent, playback uses the previously discovered NEC
 mapping fd02fb04,fc03fb04,f609fb04 (up, down, mute). A valid override remains supported;
 an empty file explicitly disables the DVR volume keys. Malformed/unreadable files
 disable the keys. Startup writes the validated mapping into chroot /tmp/volume-keys
 for the tuner manager. This mapping is specific to the previously tested remote's
 TV programming; other programmed remotes need their actual NEC codes.
+
+Settings > Remote Control > Configure Volume Buttons learns Volume UP, Volume
+DOWN and MUTE in that order. Repeated or already learned codes are ignored;
+three distinct buttons and explicit Save are required. Save replaces all three
+mapping fields and synchronizes the live decoder mapping. Cancel, timeout and
+incomplete tests preserve the existing mapping.
+After the test receiver stops, its saved Mute state is cleared while preserving
+the volume level. Save, Cancel and Retry retain this cleanup even if selected
+before playback shutdown finishes. Ordinary user-muted playback is unchanged.
 
 The live decoder allocates its own optional input client, handles only those volume
 codes, and releases it with its decoder allocation before buffered playback takes
@@ -162,6 +210,121 @@ allows capture while the recording player owns the screen. `/decode/on` reattach
 without reopening the capture; the other three tuners remain reserved for Tvheadend.
 The matching native manager and frontend must be assembled together. Published
 hardware acceptance still requires long-running rollover/low-space tests.
+
+## Channel-change priority
+
+A different live channel cancels the old capture immediately, even in continuous
+capture mode. CH+/CH-, numeric selection, guide/menu selection and web selection
+use the same cancellation path. Old subtitles and pending pause handovers are
+invalidated, and older digit/channel-preview timers are cleared so the latest
+selection wins. Startup waits observe both application shutdown and a replacement
+playback request; a cancelled startup cannot launch its old player afterwards.
+A replacement live channel also shortens the display player's termination grace
+to one second before killing that player if necessary; recording services are
+not part of that process.
+
+Each capture owns an HTTP transport that shuts down only its sockets on cancel,
+including while waiting for response headers or stream data. The writer owns
+closing the response; closing a buffered reader from the UI thread could itself
+block on the reader's lock. Capture-specific Digest handlers preserve the normal
+Tvheadend login without changing the shared API handler or other streams.
+
+The writer checks its capture session and cancellation after each read. Stop
+joins the writer for at most two seconds and does not reuse its files if it is
+still alive. The old indexer is also stopped before files are removed. This keeps
+late data or metadata from being written into the next channel's buffer.
+
+A reserved-tuner HTTP 503 is retried within a two-second window, allowing the
+previous manager session to finish releasing tuner four. If the direct tuner is
+still unavailable, normal playback uses the live relay and captures in the
+background, rather than waiting for the ten-second buffered-playback lead.
+Changing channels overrides the development `live-start=buffer` switch as well.
+That switch remains available for an initial buffered-start diagnostic session.
+RF lock and decoder acquisition still take their normal time. The existing
+CH+/CH- selection interval and numeric-entry interval are unchanged.
+
+Choosing a recording, opening menus or standby can still retain the previous
+live capture when continuous mode is enabled. Scheduled recordings on Tvheadend's
+other three tuners are not stopped or retuned by live-channel cancellation.
+
+## Smooth live pause and resume
+
+Normal live capture uses MPEG-2/AVC checkpoints and a session-bound growing TS
+relay with frame-targeted input through the native playpump. Direct tuner playback
+still provides quick tuning. Pause/navigation hand over to the managed mapped
+buffer, retaining rolling disk limits and cancellation, without a live NAV index.
+Prototype v2 validates replacement streams before resetting the pump/clock in
+the same native process, retaining decoder leases and the display. It holds the
+last picture and gates fresh decoder PTS, preserves pause, coalesces navigation
+and ignores unavailable or sub-second boundary jumps without closing playback.
+Prototype v3 adds a three-second live reserve to startup, saved targets and seeks.
+Atomic session/generation-bound metadata drives native A/V-clock holds at that
+boundary, resuming with three seconds available. User pause remains independent;
+stale data or an unrefilled playing source fail safely. Mapped audio operations
+are checked and logged. Ordinary finite files retain their full end.
+See `MAPPED-STREAM-PROTOTYPE.md` for protocol, constraints and acceptance steps.
+The v4 player adds continuous frame-preview FF/RW speeds, preserving decoder and
+display resources and muting audio through scans. Play cancels a pending preview
+and returns to normal speed. At the oldest retained point reverse pauses; at the
+safe live boundary forward returns to normal. The UI uses the native LIVE flag,
+not a short-delay heuristic, and distinguishes pause from automatic buffering.
+The canonical Python runtime is a signed boot/core script accepted by older
+update workers; the frontend import shim is for source/standalone use.
+
+The following indexed handover details describe the retained legacy fixture path
+and recording player. The default mapped live path waits only for a usable
+checkpoint and its three-second reserve, including short frozen resumes.
+
+Near-live navigation preserves the initial Left/Right/Rewind/Forward action across
+the tuner-to-buffer handover. Left/Right move thirty seconds (remaining paused
+when the live picture was already frozen); rewind/forward start the selected trick
+speed. Startup's temporary playing state is not a resume: automatic short-pause
+return requires an observed pause, and ignores in-flight seeks and intentional
+navigation. Explicit fast-forward can still catch up to live.
+
+The native player waits up to five seconds for authoritative SDK indexed bounds,
+clamps targets inside the retained range with a three-second live-edge margin,
+and avoids repeated sub-second boundary seeks. Live seeks are serialized: later
+arrows update one desired target, calculated from the pending target rather than
+stale playback position. After position/picture settling, at most the latest
+target is submitted with bounds checked again. A three-second timeout discards
+queued work; Stop/channel replacement cancels it. Paused live scrubbing uses fixed
+thirty-second steps. Status/logs expose indexed bounds, target and pending state.
+These guards retain the existing NAV-based player and require box acceptance.
+
+Pause on the live tuner no longer stops the decoder. The frontend asks the tuner
+manager for `/decode/freeze`: the live video decoder holds its current picture
+(`NEXUS_VideoDecoderSettings.freeze`), the live audio decoder is muted, and the
+manager answers `{"decoding":1,"frozen":1,"pts":N}` with the PTS of the picture
+on screen. The view mode is `frozen`; the overlay shows the paused position.
+`/decode/thaw` undoes it. Both are optional: an older manager, a refused setting,
+or `/data/native-frontend/live-freeze` containing `0` falls back to the old handover.
+Freezing waits for an indexed buffer with a usable position; an early Pause is
+clamped to its beginning. A refused audio mute rolls the freeze back. A failed
+thaw retains the frozen state for retry, and buffered playback waits for the
+manager to confirm it has released the decoder.
+
+From the frozen picture, Play/OK resumes. If the buffer is less than the minimum
+lag behind live, the manager simply thaws (no player start). Otherwise the
+manager releases the decoder and phoenix-player starts on the buffer with
+`PLAYER_START_MS` (the frozen position) and `PLAYER_START_PTS`. Left/Right/FF/RW
+from the frozen picture start the buffer player paused on that picture. The
+player seeks `PLAYER_START_PTS_LEAD_MS` (default 2000) earlier, calls
+`NEXUS_SimpleVideoDecoder_SetStartPts`, and keeps the decoder muted until the
+first picture at or past that PTS is shown (`PLAYER_START_PTS_REACHED`, or
+`PLAYER_START_PTS_MISSED` after 5 s). `/decode/off` also reports the last shown
+PTS, so the old handover lands on the right frame too.
+
+Both decoders use `eHoldUntilFirstPicture` as their channel change mode
+(`LIVE_HOLD_MODE`, `PLAYER_HOLD_MODE`), so a restart in the same process keeps
+the last picture instead of blanking. Whether the hold survives the decoder
+moving between the manager and the player processes is a box check; a single
+decoder owner for live and buffer is the follow-up that removes that gap.
+
+The minimum lag before the buffer player is used is 10 s. The 3 s setting in
+build58/59 caused physical-box underruns after short pauses and has been reverted. A
+`/data/native-frontend/live-min-lag` file with a millisecond value overrides it
+(`10000` restores the old behaviour).
 
 ## Display state on startup (build42)
 
@@ -289,6 +452,13 @@ capacity checks gate playlist publication before Tvheadend discovery and mapping
 Three tuner streams serve Tvheadend while one tuner is reserved for direct live
 decoding. The tuner manager is a standalone NxClient program that loads the
 vendor tuner library by name; no vendor program is patched or used as its host.
+Tvheadend sees the tuners only as network streams, so it has no signal figures.
+Each manager worker reads the vendor library's signal strength and quality
+(optional DTV_frontend_GetStrength/GetQuality, 0-1000) after a lock and every 5
+seconds while streaming, on its own thread. GET /status reports them per tuner as
+percent (null without a reading) plus the raw values, /lock adds them for the
+sweep log, and MANAGER_SIGNAL lines go to the manager log each minute. The web
+Settings tuner cards and the TV Info diagnostics panel read them from /status.
 Playback uses our own NxClient player (phoenix-player) for local files, the growing
 live buffer and loopback HTTP; the vendor play app and its preloads remain only as a
 fallback (/data/native-frontend/player containing 'vendor').
@@ -446,7 +616,7 @@ host tests do not prove compatibility with every firmware version.
 ## Menu, playback and network (preview32)
 
 - Recordings return to the menu at their end: phoenix-player gets
-  PLAYER_FINISH_AT_END=1 and exits once playback sits within 2 s of the index end
+  PLAYER_FINISH_AT_END=1 for completed entries and exits once playback sits within 2 s of the index end
   for 3 s with no progress, unless the viewer paused or the index is still growing.
 - Play/OK after FF/RW returns to normal speed (both phoenix-player and the vendor
   play preload); otherwise Play/OK toggles pause.
@@ -547,3 +717,218 @@ it records the activation boot ID and target version, waits for the expected cor
 and a new boot, then verifies application health before reporting success. Legacy
 rollback states without boot evidence remain unconfirmed. Rebuild the EXE, helper,
 runtime and signed update together to deliver this change.
+
+Build50 TV-menu compatibility: captions live in the existing `html_frontend.py`
+update target. The source-only `subtitles.py` re-export is not installed or sent
+as an update target. Existing signature and target allowlist checks remain.
+Release assembly verifies the real archived build50 worker accepts the signed
+package, the old TV-menu preparation path accepts it, and the signed version
+matches the published asset filename. No intermediate update is required.
+
+The power key toggles immediately, then requires one second without another
+power signal before it can toggle again. Held-key repeat signals extend that
+quiet interval. The controller enforces this with a monotonic in-memory timer;
+other keys remain responsive and standby is never restored across startup.
+
+## Signed optional system assets
+
+Build57 extends the clean-boot runtime with `payload/system.tar.gz`, pinned by
+`MANIFEST.json.system_payload_sha256`. It carries only the patched ARMv7
+TVHeadend APK, its stock rollback APK, package metadata and approved boot pixels.
+Preparation validates a fixed member set and copies these into the candidate
+boot overlay. It does not change the currently running package.
+
+The signed update contains the same assets under existing flat
+`rootfs/usr/local/sbin/` targets, plus the reviewed startup helpers. The original
+build50 worker can validate and stage these paths without executing downloaded
+code before its signature check. Both UI and PC activation use the normal core
+transaction, recording guard, retained identity and reboot. Startup performs the
+backend package change before tuner/backend autostart, with no network use.
+
+The backend helper shares the core update lock and has a process-lifetime flock.
+It retains the configuration and exact previous APK, records a durable journal,
+uses one exact-version APK transaction for upgrades and downgrades, and verifies
+the binary and authenticated server version. Install or health failure reinstalls
+the previous package; a power interruption triggers recovery at the next boot.
+The updated health worker will not confirm a mismatched backend. Configuration
+and recording media are never reset. A core rollback retains packages in the
+persistent HDD root; intentional backend rollback is a separate package action.
+
+The boot picture remains optional. Startup uses the same reviewed splash helper
+as the installer, preserves headers/custom images and requires a verified HDD
+backup before writing pixels. It records successful image identity so a later
+owner-requested restoration persists across restarts. Picture failure cannot
+prevent backend startup. The PC Advanced page retains the original-image restore.
+
+## Menu themes (30 December 2026 development)
+
+Settings > Themes on the TV and the TV themes section of the web interface's Settings
+tab choose how the TV menu looks. Built-in themes: Molten (the menu as written, and
+the default), Sapphire (Molten in blue), High Contrast (white on black and dark greys)
+are drawn in CSS. MythCenter is a theme pack with pictures: MythTV's MythCenter-wide
+backdrop, green glass selection bar, a picture per menu page and page icons in the
+header, with Droid Sans (Apache 2.0). Its pictures come from MythCenter-wide, whose
+README says "the contents may be freely distributed and changed"; the pack keeps
+that README and a LICENSE note. The web page uploads a theme .zip, applies or deletes
+a theme and offers a starter theme.json.
+
+Theme packs: a theme with pictures is binary, so its source folder and built .zip live
+in `dvr/assets/themes/` (outside `source/`, which the public source export keeps
+image-free). `tools/build-theme-packs.py` builds `phoenix-theme-<id>.zip`
+reproducibly (a build output, not in git); `test_themes` builds and checks it. On the box a pack in
+`/usr/local/sbin/phoenix-theme-<id>.zip` is a built-in theme, read in place (updaters
+accept files there, no folders). Release assembly does not place packs yet; until it
+does, upload the .zip on the web page (it installs as an ordinary theme).
+
+The code is `/usr/local/sbin/phoenix-themes.py` (source
+`source/boot/rootfs/usr/local/sbin/`), a root-file update target like the web
+interface, so installed updaters accept it. html_frontend.py loads it (`load_themes`,
+logs `THEMES_READY THEME=<id>`, `THEMES_MISSING` or `THEMES_UNAVAILABLE`); without it
+the menu is Molten and has no Themes entry.
+
+Chromium 39 has no CSS variables, so a theme swaps colours. Every colour in menu.html
+and guide.css has a role (`ROLES`, each with its Molten value; `test_themes` fails if
+a new colour has none). The menu server rewrites the colours (hex and the rgb part of
+rgba, keeping alpha; black overlays stay black) and the Texta font names in menu.html
+and guide.css as it sends them, then adds `/theme.css` after the menu's styles with
+the theme's @font-face rules, background image and own rules. Molten changes nothing.
+`/api/view` carries `theme` (theme id and a file signature) and `item` (the highlighted
+entry's id, for page pictures); menu.html reloads when the theme changes, so a theme chosen on the web shows within a few seconds. Any theme error
+falls back to the page as written and logs `THEME_ERROR`.
+
+A theme is a folder: `theme.json` (id, name, author, version, licence, description,
+`tokens` for any role, font role or `logo` / `background_image`, `fonts`, and `pages` /
+`titles` pictures keyed by page, "page:item" for the highlighted entry, or "*"), optional
+`theme.css`, `preview.png`, images and fonts. `phoenix-themes.py --template` prints a
+theme.json with every token at its Molten value; `--roles` lists the roles. Uploaded
+themes live in `/mnt/recording-disk/phoenix-pvr/themes/<id>/`; the choice is
+`settings/theme.json`. A missing or broken theme falls back to Molten.
+
+Upload checks (`POST /api/themes/upload`, body is the .zip, paired device and
+X-Phoenix header as for other changes): 8 MB zip, 16 MB unpacked, 64 files, 20 themes;
+only .json, .css, .png, .jpg, .ttf/.otf/.woff and text files; plain names, no links,
+no paths outside the theme; built-in ids refused; tokens must be colours, font names
+or files in the theme; theme.css may not use @import, escapes or url() other than the
+theme's own images and fonts (served from `/theme/<file>`). The menu's CSP already
+limits styles, images and fonts to the menu server.
+
+Page pictures show in `#metaArt` in the side panel (`#meta.art` while shown, so a theme
+can hide the panel's text); header pictures replace the logo (`#brand.art`). Both come
+from `window.PHOENIX_ART`, written into the page with the theme.
+
+Not done yet: placing theme packs in release assembly, a theme gallery (download from a GitHub index), USB loading, theming
+the web interface itself, and a PC-side importer that drafts a theme from a MythTV
+theme's colours and images.
+
+## Web interface on port 80 (29 December 2026 development)
+
+Phones, tablets and computers on the home network open `http://<box address>/`.
+Tvheadend's own pages stay on port 9981. The interface is
+`/usr/local/sbin/phoenix-web.py` (source `source/boot/rootfs/usr/local/sbin/`): a
+root-file update target, which every installed TV-menu updater accepts, unlike a new
+`data/native-frontend/` file. html_frontend.py loads it into the menu process
+(`start_web`), so it shares the controller and the Tvheadend login. If the module is
+missing or port 80 cannot be bound the menu carries on and logs
+`WEB_INTERFACE_MISSING` / `WEB_INTERFACE_UNAVAILABLE`; `WEB_INTERFACE_READY PORT=80`
+means it is up.
+
+Pages: Remote (all remote buttons, keyboard arrows on a computer), On now (watch on
+the TV or in VLC, record), Guide (an all-channel grid laid out like the TV guide that
+fills a computer screen, plus eight days per channel and search; a programme opens an
+overlay with watch, record and record-series), Recordings (play on the TV or in VLC,
+download the .ts, delete; cancel scheduled and series recordings), Settings (version,
+addresses, uptime, disk, tuners and signal, streams in use, Open Tvheadend, paired
+devices, and "How to watch shows on this device": store links for TVHClient, TVHPlayer
+and VLC chosen for the phone or computer, plus the all-channel VLC playlist).
+
+Remote streaming controls are enabled in current source with
+`REMOTE_STREAMING = true`: Watch in VLC links, app-store links and the channel
+playlist are shown in build68. Phone/computer playback acceptance remains pending.
+The build66 package predates this change and retains its disabled controls.
+
+Programme overlays show the channel logo or number immediately. Programme
+artwork replaces it only after the image loads successfully; unavailable images
+return 404 and retain the fallback. A late image load cannot replace the artwork
+in a newer programme overlay.
+
+Watch in VLC (29 December 2026): Android gets an `intent://` link for
+`org.videolan.vlc` that falls back to Google Play; iPhone and iPad get
+`vlc-x-callback://x-callback-url/stream?url=`; a computer downloads a one-entry
+`/media/watch.m3u?channel=|recording=` playlist. The page reads the device's media key
+from `/api/session`. TVHClient and TVHPlayer cannot be told to open a particular
+channel or recording (TVHClient's `tvhclient://` link only opens the app; TVHPlayer
+takes no item on its command line and registers no link type), so they are offered
+only as store links.
+
+Remote buttons are queued in the controller; menu.html long-polls `GET /api/remote`
+on 9993 and passes each press through the same key handler as the box's remote
+(`onKey`). Queued presses wait for the previous request to return its updated
+revision, including timeout/error recovery. Menus, guide, live TV channel keys,
+Record, Info, Power and frozen-live resume use that handler. While a recording
+plays without the menu overlay the native player owns pause/seek; the web remote
+cannot drive those yet (it can stop
+playback). Play on TV uses `Controller.web_watch` (channel change while watching
+live, otherwise as if chosen in the menu); deleting a recording playing or queued
+to play on the TV is refused.
+
+Security: a device pairs once with a six-digit code shown on the TV (two minutes,
+five tries, not in standby). It then holds a 256-bit token in an HttpOnly,
+SameSite=Strict cookie; `settings/web-devices.json` (0600) stores only SHA-256
+digests. The Host header must be an IP address or the box's own name (DNS
+rebinding). POSTs need `X-Phoenix: 1` and a matching Origin. VLC playlist, stream,
+download and logo links accept a per-device HMAC media key (`?k=`) instead of the
+cookie; forgetting the device on the Settings page revokes both. Streams pass through
+Tvheadend with the menu's login and are subject to its stream limit.
+
+## Physical-box feedback after build59
+
+The raw boot picture and the menu's backend-startup screen use a black background
+with only "Phoenix is starting up, please wait". The splash remains RGB565 at
+720x576, rendered in display aspect ratio by the existing artwork tool. Keep the
+picture backup/custom-picture/update safeguards. The next release must rebuild
+the optional system bundle with these pixels and retain the reviewed TVHeadend
+APKs; copying the old system bundle would retain the previous splash.
+
+Scan progress has one Stop scan action at the bottom; the duplicate choice row
+is removed. Error and region selection lists retain their choices.
+
+Skipping an upcoming series episode saves enabled=false on that DVR entry rather
+than deleting it. TVHeadend's autorec duplicate check and rule rebuild preserve
+that disabled spawn, preventing the rule from recreating it. Normal upcoming
+lists omit disabled entries. The remaining series rule and recorded files stay
+intact. Explicit Record on the same programme re-enables its entry. Single manual
+bookings and stopping an active entry retain their cancellation path.
+
+Recording selection refreshes its metadata before launch, including its active
+state and filename. Finished files without an index and growing files use an
+on-demand follow index. Playback waits for the indexer to consume the existing
+file, determined by matching its input inode and /proc file position, rather than
+accepting a nonempty NAV header. Startup remains cancellable and bounded; failure
+returns a clear retry message instead of silently launching without trick modes.
+Resume positions are saved/offered for growing recordings as well as completed
+ones. Near-end positions on active recordings are retained and they are not marked
+watched or given the completed-file exit flag.
+
+Displayed recording length comes from video PTS at the recorded file's beginning
+and end, with bounded reads, wrap handling and a file-identity/change cache. This
+covers late starts and partial recordings without substituting scheduled EPG
+length. Missing/unusable media reports unknown length. Growing durations refresh;
+completed lengths and player seek limits use the measured duration.
+
+The browser remote places Delete in its own row above the digits and Power as a
+small icon button at the top right of the header. touch-action:manipulation and a
+button double-click guard prevent repeated taps invoking double-tap zoom while
+retaining pinch zoom. The default guide is an all-channel two-hour time grid,
+sharing the TV guide's data/cache, with earlier/later/now and day navigation.
+Selecting a cell opens programme details and recording actions. The channel/day
+list and search remain available. Open stream links are removed from On now;
+stream playback in mobile/desktop browsers is deferred, with existing media
+endpoints and paired-device protections retained.
+
+A separate report of build56 live freezing/pixelation that disappears on reverting
+to build50 is still under investigation. This is not yet
+attributed to RF reception or claimed fixed by the short-pause margin change.
+The owner believes it occurred during ordinary live TV; affected channels and
+region are unknown. Build50 source already uses the same default live-tuner route
+and ten-second short-pause margin. A same-channel mode/log comparison is needed
+to distinguish this report from the build58/59 three-second pause regression.

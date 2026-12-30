@@ -8,11 +8,22 @@ def sha(p):
  with p.open('rb') as f:
   for chunk in iter(lambda:f.read(1024*1024),b''):h.update(chunk)
  return h.hexdigest()
+
+def copy_boot_splash(output):
+ source=ROOT/'artwork/boot-splash/phoenix-boot-splash.raw'
+ if not source.is_file():
+  source=ROOT/'inputs/runtime/usb-payload/phoenix/boot-splash.raw'
+  receipt=json.loads((ROOT/'BASELINE.json').read_text())
+  if sha(source)!=receipt['baseline_files_sha256']['usb-payload/phoenix/boot-splash.raw']:
+   raise ValueError('Imported boot picture checksum differs')
+ if source.stat().st_size!=720*576*2:raise ValueError('Invalid boot picture size')
+ shutil.copyfile(source,Path(output)/'phoenix/boot-splash.raw')
 def installer_template():
  return 'boot flash0.kernel0 \'HYBROAD_7252 flash0.kernel0 root=0 rw runlevel=1 vmalloc=380m bmem=768m@1279m bmem=970m@2099m HYBROAD_SECURE_BOOT loglevel=4 rdinit=/bin/bash -- -c "shopt -s execfail; /bin/busybox sleep 8; /bin/busybox mount -t devtmpfs devtmpfs /dev; /bin/busybox mkdir -p /mnt/phoenix-usb; /bin/busybox mount -t vfat -o ro /dev/sdb1 /mnt/phoenix-usb || /bin/busybox mount -t vfat -o ro /dev/sda1 /mnt/phoenix-usb || exec /bin/bash -i; /bin/busybox cp /mnt/phoenix-usb/phoenix/stage1.sh /phoenix-stage1 && /bin/busybox cmp /mnt/phoenix-usb/phoenix/stage1.sh /phoenix-stage1 && exec /bin/bash /phoenix-stage1; exec /bin/bash -i"\'\n'
 
 def copy_storage_tools(output):
  source=ROOT/'inputs/storage-tools.tar.gz'
+ if not source.is_file():source=ROOT/'inputs/runtime/usb-payload/phoenix/storage-tools.tar.gz'
  if not source.is_file():return False
  expected='84944e763d10da765d3e6f813b850ac51ae71e5263e3b0c4af1ff0c4ea3242bd'
  if sha(source)!=expected:raise ValueError('Storage-tools archive differs from the reviewed signed-APK build')
@@ -56,7 +67,8 @@ def build(package,output,minimal=True):
    (p/destination).write_bytes(data)
  if not minimal:
   (p/'base-rootfs.tar.gz').write_bytes(base);shutil.copyfile(package,p/'clean-boot-package.tar.gz')
- for name in ('stage1.sh','stage2.py','harvest.py','network-bridge.py','diagnostics-init.sh','recovery.py','slots.py','storage.py','setup_display.py','local_keyboard.py'):(p/name).write_text((ROOT/'bootstrap'/name).read_text(encoding='utf-8-sig'),encoding='utf-8',newline='\n')
+ for name in ('stage1.sh','stage2.py','harvest.py','network-bridge.py','diagnostics-init.sh','recovery.py','slots.py','storage.py','setup_display.py','local_keyboard.py','boot_splash.py'):(p/name).write_text((ROOT/'bootstrap'/name).read_text(encoding='utf-8-sig'),encoding='utf-8',newline='\n')
+ copy_boot_splash(output)
  (p/'usb-id.txt').write_text('PHOENIX_INSTALLER_USB_V2\n',newline='\n');(p/'boot.txt').write_bytes(boot)
  # A BOLT batch file, not a Windows command script. Stock signed kernel only.
  command=installer_template()

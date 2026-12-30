@@ -30,6 +30,8 @@ class Fixture(base.Base):
 class ResumeTests(Fixture):
     def setUp(self):
         Fixture.setUp(self)
+        duration = patch.object(hf, 'recording_duration', return_value=3600)
+        duration.start(); self.addCleanup(duration.stop)
         self.c.positions_file = self.tmp/'positions.json'
         self.status = self.tmp/'player-status'
         p = patch.object(hf, 'PLAYER_STATUS', self.status); p.start(); self.addCleanup(p.stop)
@@ -101,10 +103,10 @@ class ResumeTests(Fixture):
         self.play_to(10000)                                               # just a peek
         self.assertEqual(hf.load_positions(self.c.positions_file), {})
 
-    def test_unindexed_recording_not_saved(self):
+    def test_unindexed_recording_is_indexed_on_demand_and_position_saved(self):
         (self.idx/hf.nav_name(self.ts)).unlink()
         self.play_to(600000)
-        self.assertFalse(self.c.positions_file.exists())
+        self.assertEqual(hf.load_positions(self.c.positions_file)[RECORDING]['pos'], 600000)
 
     def test_completed_local_playback_marks_watched_in_tvheadend(self):
         import json
