@@ -256,7 +256,7 @@ namespace PhoenixSetup {
   }
 
   // ---------- page building helpers ----------
-  FlowLayoutPanel Page(string title,string subtitle,int step){var flow=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(34,24,34,16),Visible=false,BackColor=Theme.Bg};host.Controls.Add(flow);pages[flow]=new PageInfo{Title=title,Subtitle=subtitle,Step=step};return flow;}
+  FlowLayoutPanel Page(string title,string subtitle,int step){var flow=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,AutoScrollMargin=new Size(0,48),Padding=new Padding(34,24,34,48),Visible=false,BackColor=Theme.Bg};PageSpacing.Add(flow);host.Controls.Add(flow);pages[flow]=new PageInfo{Title=title,Subtitle=subtitle,Step=step};return flow;}
   static void Add(FlowLayoutPanel p,Control c){c.Margin=new Padding(3,5,3,7);p.Controls.Add(c);}
   static Label Heading(string text){return new Label{Text=text,AutoSize=true,MaximumSize=new Size(820,0),Font=new Font("Segoe UI Semibold",19),Margin=new Padding(0,0,0,2)};}
   static Label Lead(string text){return new Label{Text=text,AutoSize=true,MaximumSize=new Size(760,0),Font=new Font("Segoe UI",11),ForeColor=Theme.Muted};}

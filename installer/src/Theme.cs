@@ -5,6 +5,19 @@ using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 namespace PhoenixSetup {
+ static class PageSpacing {
+  public const string SpacerName="pageBottomSpacing";
+  public static void Add(FlowLayoutPanel page){
+   // WinForms flow scrolling can omit bottom Padding from its scroll range.
+   var spacer=new Panel{Name=SpacerName,Size=new Size(1,64),Margin=new Padding(0),TabStop=false};
+   page.ControlAdded+=(s,e)=>{
+    if(e.Control==spacer)return;
+    if(spacer.Parent!=page)page.Controls.Add(spacer);
+    page.Controls.SetChildIndex(spacer,page.Controls.Count-1);
+   };
+   page.Controls.Add(spacer);
+  }
+ }
  // "Molten" look shared with the Phoenix TV menu: near-black warm neutrals, ember red to gold accent.
  public static class Theme {
   public static readonly Color Bg=Color.FromArgb(18,13,11),Panel=Color.FromArgb(29,21,18),Panel2=Color.FromArgb(38,27,23),Field=Color.FromArgb(12,9,8),Line=Color.FromArgb(70,52,44);

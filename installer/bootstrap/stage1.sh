@@ -46,7 +46,7 @@ for dir in lib usr/lib home/hybroad/lib home/hybroad/share; do
  "$BB" cp -a "/$dir/." "$ROOT/var/lib/phoenix/initramfs/$dir/" || fail vendor-libraries
 done
 "$BB" find / -xdev -name 'nexus*.ko' -type f -exec "$BB" cp {} "$ROOT/var/lib/phoenix/initramfs/" \; 2>/dev/null
-"$BB" cp "$USB/phoenix/stage2.py" "$USB/phoenix/harvest.py" "$USB/phoenix/recovery.py" "$USB/phoenix/slots.py" "$USB/phoenix/storage.py" "$USB/phoenix/setup_display.py" "$USB/phoenix/local_keyboard.py" "$ROOT/var/lib/phoenix/" || fail scripts
+"$BB" cp "$USB/phoenix/stage2.py" "$USB/phoenix/boot_splash.py" "$USB/phoenix/harvest.py" "$USB/phoenix/recovery.py" "$USB/phoenix/slots.py" "$USB/phoenix/storage.py" "$USB/phoenix/setup_display.py" "$USB/phoenix/local_keyboard.py" "$ROOT/var/lib/phoenix/" || fail scripts
 "$BB" mkdir -p "$ROOT/run" || fail setup-run
 echo PHOENIX_SETUP_RAM_V1 > "$ROOT/run/phoenix-setup-mode" || fail setup-mode
 for arg in $("$BB" cat /proc/cmdline); do

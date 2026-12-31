@@ -47,6 +47,10 @@ def validate_release_labels(source,version,filename):
 def publish(exe,payload,source,upstream,destination,name,update=None,legacy=False):
  exe,payload,source,upstream,destination=map(Path,(exe,payload,source,upstream,destination))
  validate_payload(payload)
+ # Rehearse the preparation code shipped in this exact payload before packaging.
+ gate_spec=importlib.util.spec_from_file_location('install_preparation_gate',Path(__file__).with_name('check-install-preparation.py'))
+ gate=importlib.util.module_from_spec(gate_spec);gate_spec.loader.exec_module(gate)
+ preparation_report=gate.check(payload)
  if not name or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' for c in name):raise ValueError('Invalid release name')
  destination.mkdir(parents=True,exist_ok=True)
  folder=destination/name;installer=destination/(name+'.zip');development=destination/(name+'-development.zip')
@@ -62,6 +66,7 @@ def publish(exe,payload,source,upstream,destination,name,update=None,legacy=Fals
   release=re.fullmatch(r'phoenix-update-(\d{4})-(\d{2})-(\d{2})-build(\d+)\.tar\.gz',update.name)
   if release and update_manifest['version']!='{}.{}.{}-build{}'.format(*release.groups()):raise ValueError('Bundled update filename differs from its signed version')
   validate_release_labels(source,update_manifest['version'],update.name)
+ (destination/(name+'-install-preparation.json')).write_text(json.dumps(preparation_report,indent=2)+'\n',encoding='utf-8',newline='\n')
  folder.mkdir();shutil.copy2(exe,folder/'PhoenixSetup.exe');shutil.copytree(payload,folder/'usb-payload')
  (folder/'scripts').mkdir()
  for script in ('format-usb.ps1','update.py','boot_splash.py'):shutil.copy2(scripts/script,folder/'scripts'/script)

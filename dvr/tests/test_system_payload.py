@@ -7,6 +7,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -42,7 +43,50 @@ class SystemPayloadTests(unittest.TestCase):
         archive(package/'payload/system.tar.gz', files, link=link)
         digest = hashlib.sha256((package/'payload/system.tar.gz').read_bytes()).hexdigest()
         (package/'MANIFEST.json').write_text(json.dumps({'system_payload_sha256': digest}))
+        validator = package/'project/source/boot/rootfs/usr/local/sbin/phoenix-themes.py'
+        validator.parent.mkdir(parents=True)
+        validator.write_bytes((ROOT/'source/boot/rootfs/usr/local/sbin/phoenix-themes.py').read_bytes())
         return package, files
+
+    def theme(self, identity='mythcenter', extra=None):
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, 'w') as bundle:
+            bundle.writestr('theme.json', json.dumps({'id': identity, 'name': 'Test theme', 'author': 'Tester',
+                                                    'version': '1', 'licence': 'CC0', 'description': 'Test theme', 'tokens': {}}))
+            for name, data in (extra or {}).items():
+                bundle.writestr(name, data)
+        return output.getvalue()
+
+    def test_preparation_accepts_and_preserves_valid_theme_packs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package, files = self.fixture(root, {'usr/local/sbin/phoenix-theme-mythcenter.zip': self.theme()})
+            prepare.copy_system_payload(package, root/'candidate')
+            self.assertEqual({name: (root/'candidate'/name).read_bytes() for name in files}, files)
+
+    def test_invalid_theme_contents_and_identity_are_refused_before_any_copy(self):
+        for content in (b'not a zip', self.theme('another'), self.theme(extra={'../escape.txt': b'bad'})):
+            with self.subTest(content_size=len(content)), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                package, _ = self.fixture(root, {'usr/local/sbin/phoenix-theme-mythcenter.zip': content})
+                with self.assertRaises(ValueError):
+                    prepare.copy_system_payload(package, root/'candidate')
+                self.assertFalse((root/'candidate').exists())
+
+    def test_missing_required_asset_and_duplicate_tar_members_are_refused(self):
+        for duplicate in (False, True):
+            with self.subTest(duplicate=duplicate), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory); package, files = self.fixture(root)
+                items = list(files.items())
+                items = items + items[:1] if duplicate else items[1:]
+                with tarfile.open(package/'payload/system.tar.gz', 'w:gz') as bundle:
+                    for name, data in items:
+                        member = tarfile.TarInfo(name); member.size = len(data)
+                        bundle.addfile(member, io.BytesIO(data))
+                (package/'MANIFEST.json').write_text(json.dumps({'system_payload_sha256': prepare.sha(package/'payload/system.tar.gz')}))
+                with self.assertRaisesRegex(ValueError, 'Invalid system'):
+                    prepare.copy_system_payload(package, root/'candidate')
+                self.assertFalse((root/'candidate').exists())
 
     def test_preparation_copies_assets_without_installing_on_the_running_system(self):
         with tempfile.TemporaryDirectory() as directory:

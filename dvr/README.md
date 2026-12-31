@@ -1,15 +1,9 @@
 # Phoenix DVR
 
-Build60 is a box-feedback test package with a plain startup screen, safer short
-live-pause recovery, persistent series-episode skipping, growing-recording seek
-and resume fixes, measured recording lengths and an all-channel browser guide.
-It retains audio-only channel hiding and the previous playback/backend features.
-A separate build56-versus-build50 live-freezing report remains unresolved; physical
-acceptance of build60 is pending.
-
-Existing DVRs can use the signed update without a fresh installation. Settings
-and recordings are retained. The verified Alpine base is unchanged; DVB bitmap
-captions need an updated base decoder. Physical acceptance of build60 is pending.
+Build71 fixes fresh-install preparation of the complete system bundle, including
+optional theme packs. It retains build70 playback and native components. Existing
+DVRs can use the signed update while retaining settings and recordings. Hardware
+acceptance of a fresh build71 installation is pending.
 
 Phoenix turns a set-top box with a built-in hard drive back into a working TV
 recorder. Plug in an antenna, and you get live TV you can pause, a programme

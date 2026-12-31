@@ -1,12 +1,37 @@
 # Building Phoenix Device Setup
 
+## Required installer preparation gate
+
+Before packaging, run the system-payload and bootstrap regressions and rehearse
+the complete assembled USB payload. The rehearsal imports the RAM-staged modules
+and uses the preparation module inside the clean-boot archive to validate and
+stage every system asset, including optional themes, in temporary directories.
+
+```powershell
+python tools/check-install-preparation.py --payload path/to/usb-payload --report preparation.json
+```
+
+`tools/package-distribution.py` runs this check automatically and refuses to
+create release ZIPs if it fails. Keep its `*-install-preparation.json` receipt.
+Rerun against the final ZIP, using `--installer path/to/installer.zip` instead of
+`--payload`, and verify the payload/package/system hashes match the receipt.
+Never substitute a minimal bundle or omit optional assets for this check.
+Run `tests/test_install_preparation_gate.py`, `tests/test_bootstrap_modules.py`
+and the DVR source's `tests/test_system_payload.py`, then the full final-source
+suites and boot-cache gates. Changes to bundle producers and validators must be
+covered together. These host checks do not claim a physical installation test.
+
+Build71 fixes preparation of theme-containing system bundles and retains
+the RAM bootstrap correction and bottom scroll spacing. Prepare the USB again
+with the matching installer and payload.
+
 Release labels in the setup footer derive from `LearningRelease.Version`.
 Packaging rejects mismatched project/pin versions and README update filenames or
 bundled build labels. The binary hygiene gate rejects non-UTC ISO timestamps in
 ELF/PE data, including wide strings, alongside its existing debug/path checks.
 Run `test_distribution.py` and `test_release_hygiene.py` after gate changes.
 
-The build70 test installer retains the classic formatting restored by build51-classic1. Magnified
+The build71 test installer retains the classic formatting restored by build51-classic1. Magnified
 view and the custom DPI/scaling layout remain removed.
 Run the normal C# build checks and inspect `--screenshot-update <output.png>`
 and `--screenshot-connect <output.png>`, with `--advanced` where appropriate.
@@ -42,7 +67,7 @@ The approved direct-Ethernet diagram is embedded losslessly in
 `src/ConnectionDiagram.cs`, like the existing logo, so source-only exports can
 reproduce it without external artwork files. It appears only on the default
 Connect your DVR page.
-The build70 test installer contains matching build70 DVR runtime/signed
+The build71 test installer contains matching build71 DVR runtime/signed
 update metadata, plus the tested drive-selection, XFS formatting and read-only
 unmount flow. The owner confirmed physical drive formatting succeeds.
 Visible UI names are version independent. Package validation still pins the

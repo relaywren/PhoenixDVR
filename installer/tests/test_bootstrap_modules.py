@@ -1,5 +1,7 @@
 from pathlib import Path
 import shutil
+import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,6 +13,20 @@ import stage2
 
 
 class BootstrapModuleTests(unittest.TestCase):
+    def test_stage2_imports_using_only_modules_copied_into_ram(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ram = Path(directory)
+            for line in (ROOT/'bootstrap/stage1.sh').read_text().splitlines():
+                args = shlex.split(line)
+                if len(args) > 3 and args[:2] == ['$BB', 'cp'] and '$ROOT/var/lib/phoenix/' in args:
+                    for source in args[2:args.index('$ROOT/var/lib/phoenix/')]:
+                        if source.startswith('$USB/phoenix/') and source.endswith('.py'):
+                            shutil.copyfile(ROOT/'bootstrap'/Path(source).name, ram/Path(source).name)
+            result = subprocess.run([sys.executable, '-I', '-c',
+                                     'import runpy,sys; runpy.run_path(sys.argv[1], run_name="startup_check")',
+                                     str(ram/'stage2.py')], cwd=ram, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_package_network_script_loads_and_validates_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
             package = Path(directory)

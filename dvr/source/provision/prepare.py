@@ -75,8 +75,17 @@ def copy_system_payload(package, root):
         members = archive.getmembers()
         names = {m.name for m in members}
         expected = {'usr/local/sbin/'+name for name in allowed}
-        if names != expected or len(members) != len(expected) or any(not m.isfile() or m.size > 64*1024**2 for m in members):
+        theme_names = {name for name in names if re.fullmatch(r'usr/local/sbin/phoenix-theme-[a-z0-9][a-z0-9-]{0,31}\.zip', name)}
+        if (not expected <= names or names != expected | theme_names or len(members) != len(names)
+                or any(not m.isfile() or m.size > 64*1024**2 for m in members)):
             raise ValueError('Invalid system package bundle')
+        # Validate every optional theme before creating any candidate files.
+        if theme_names:
+            themes = module('preparation_themes', package/'project/source/boot/rootfs/usr/local/sbin/phoenix-themes.py')
+            for name in sorted(theme_names):
+                theme_id = themes.unpack(archive.extractfile(name).read())[0]
+                if name != 'usr/local/sbin/phoenix-theme-'+theme_id+'.zip':
+                    raise ValueError('System theme pack identity differs')
         for member in members:
             target = root/member.name
             if target.is_symlink() or not target.resolve().is_relative_to(root.resolve()):

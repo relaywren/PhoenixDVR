@@ -1,10 +1,9 @@
 # Phoenix Windows Device Setup
 
-Build70 retains build69 playback and corrects the release tests and source-build
-workflow. Tuner tests now consume active streams and check abandoned-reader cleanup
-separately. Source builders can restore MythCenter artwork/fonts from the verified
-companion installer with `tools/build-theme-packs.py`. Hygiene fixtures use synthetic
-timestamps while keeping non-UTC binary rejection covered.
+Build71 fixes fresh installation with the complete theme-containing system
+bundle. It retains the RAM bootstrap fix, page bottom spacing and build70 playback.
+Packaging now requires a rehearsal of the exact shipped installer imports and
+system-asset staging, with a receipt checked against the final installer ZIP.
 
 It retains fast direct-live tuning while the pause buffer builds in parallel,
 and the FF/RW clock fix that prevents jumps straight to a buffer boundary.
@@ -35,11 +34,12 @@ live-edge reserve, checked audio operations and a clear LIVE indicator. FF/RW cy
 These scans are not full-motion reverse video. Physical acceptance of the new
 integration and scan controls is pending. Settings > Themes offers Molten, Sapphire,
 High Contrast and MythCenter. Paired web Settings also manages themes and uploads.
-All seven native ARM components are freshly rebuilt for build70. The UTC
+All seven native ARM components are reused from the verified build70 outputs,
+with native source and output hashes checked. The UTC
 Tvheadend r101 package and black text startup screen are retained from build69.
 
 For an existing DVR, extract the complete ZIP, run `PhoenixSetup.exe` and choose
-**Update my DVR** with the bundled build70 signed update. A fresh installation or
+**Update my DVR** with the bundled build71 signed update. A fresh installation or
 drive format is not required. Keep the normal boot USB connected through reboot.
 
 Use this kit's updated setup USB and restart the setup environment to load it;
@@ -258,7 +258,7 @@ hardware validation. Offline tests do not establish device compatibility.
 
 See [docs/DESIGN.md](docs/DESIGN.md) for boot and storage constraints.
 
-The build70 distribution uses `phoenix-update-2026-12-30-build70.tar.gz`
+The build71 distribution uses `phoenix-update-2026-12-31-build71.tar.gz`
 with matching signed metadata, runtime version and release filename. The earlier
 renamed-only archive is superseded for TV-menu updates.
 

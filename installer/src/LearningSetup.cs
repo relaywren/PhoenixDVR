@@ -22,14 +22,14 @@ namespace PhoenixSetup {
   readonly TextBox network=new TextBox{Multiline=true,ReadOnly=true,Width=840,Height=210,Font=new Font("Consolas",12)},log=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,Font=new Font("Consolas",9)};
   readonly ProgressBar progress=new ProgressBar{Style=ProgressBarStyle.Marquee,Width=700,Height=8,Visible=false};
   readonly PictureBox connectionDiagram=new PictureBox{Name="connectionDiagram",Image=ConnectionDiagram.Create(),SizeMode=PictureBoxSizeMode.Zoom,Width=840,Height=260,BackColor=Theme.Bg,TabStop=false,AccessibleName="DVR and PC rear Ethernet ports connected directly by a blue cable. No router."};
-  readonly FlowLayoutPanel content=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoScroll=true,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(28)};
+  readonly FlowLayoutPanel content=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoScroll=true,AutoScrollMargin=new Size(0,48),FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(28,28,28,48)};
   readonly Panel logPanel=new Panel{Dock=DockStyle.Bottom,Height=190,Visible=false};readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=1500};
   Learning.AddressPlan plan;Learning.TemporaryAddress pcAddress;Learning.Firewall firewall;Learning.TestServer server;Learning.DhcpServer dhcp;string latestDhcp="";bool routerNetwork;
   EthernetInstallLink link;DeviceReview review;RecoveryAccess recovery;CancellationTokenSource cancel;int page;string latestBrowser="";
   public LearningSetupForm(bool preview=false,bool manualNetwork=false){
    this.preview=preview;this.manualNetwork=manualNetwork;Text="Phoenix Setup";Size=new Size(1080,820);MinimumSize=new Size(960,760);StartPosition=FormStartPosition.CenterScreen;Font=new Font("Segoe UI",10);BackColor=Theme.Bg;ForeColor=Theme.Fg;
    session=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Phoenix","SetupLogs",DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-learning-"+Guid.NewGuid().ToString("N").Substring(0,6));keySession=session;if(!preview)Directory.CreateDirectory(session);
-   logPanel.Controls.Add(log);Controls.Add(content);Controls.Add(logPanel);
+   PageSpacing.Add(content);logPanel.Controls.Add(log);Controls.Add(content);Controls.Add(logPanel);
    Add(new Label{Text="PHOENIX",AutoSize=true,ForeColor=Theme.Gold,Font=new Font("Segoe UI",10,FontStyle.Bold)});Add(title);Add(intro);Add(connectionDiagram);Add(network);Add(detail);Add(new Label{Text="Select PC Ethernet Adapter:",Name="adapterLabel",AutoSize=true});var selectors=new FlowLayoutPanel{AutoSize=true,Name="selectors"};selectors.Controls.AddRange(new Control[]{sticks,ports,refresh});Add(selectors);Add(progress);
    var primary=new FlowLayoutPanel{AutoSize=true,MaximumSize=new Size(950,0)};primary.Controls.AddRange(new Control[]{action,stop});Add(primary);Add(status);
    var tools=new FlowLayoutPanel{AutoSize=true,MaximumSize=new Size(950,0)};tools.Controls.AddRange(new Control[]{logs});Add(tools);

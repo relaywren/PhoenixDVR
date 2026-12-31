@@ -84,13 +84,13 @@ namespace PhoenixSetup {
   public event Action EmbeddedCompleted,EmbeddedStopped;
   public void Embed(string verifiedPayload){
    embedded=true;payload=verifiedPayload;TopLevel=false;FormBorderStyle=FormBorderStyle.None;
-   MinimumSize=Size.Empty;Size=new Size(820,450);content.Padding=new Padding(0);AutoScroll=false;
+   MinimumSize=Size.Empty;Size=new Size(820,450);content.Padding=new Padding(0,0,0,48);AutoScroll=false;
    title.Font=new Font("Segoe UI Semibold",19);title.MaximumSize=intro.MaximumSize=status.MaximumSize=new Size(760,0);
    setupArt=new SetupArt("power",760,155);content.Controls.Add(setupArt);content.Controls.SetChildIndex(setupArt,3);
    SetPage(1);LayoutEmbedded();
   }
   void LayoutEmbedded(){
-   foreach(Control c in content.Controls)c.Visible=false;
+   foreach(Control c in content.Controls)c.Visible=c.Name==PageSpacing.SpacerName;
    stop.Visible=false; // The shared wizard footer owns the only Stop button.
    title.Visible=intro.Visible=status.Visible=progress.Visible=true;setupArt.Visible=page==5;
    title.Text=page==5?"Phoenix is installed":page==4?"Installing Phoenix":"Connecting to your DVR";

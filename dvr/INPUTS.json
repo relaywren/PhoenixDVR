@@ -2,7 +2,7 @@
   "source_archive": "inputs/installer.zip",
   "installer_assets_sha256": {
     "usb-payload/phoenix/base-rootfs.tar.gz": "9a69cf0b507d766f5bc4403c91ae7f77f4f49bdb1762022c3d650a8234bfac9b",
-    "usb-payload/phoenix/clean-boot-package.tar.gz": "76368bf6ac744a4de058b5e8ba97d4c3efe5411df658d8eee441c3ee2074f404"
+    "usb-payload/phoenix/clean-boot-package.tar.gz": "7b6555c405761b2dda6d1f3d34cf812f886b8c96a6832a05736aa4d78428ae67"
   },
   "runtime_files_sha256": {
     "base-rootfs.tar.gz": "9a69cf0b507d766f5bc4403c91ae7f77f4f49bdb1762022c3d650a8234bfac9b",

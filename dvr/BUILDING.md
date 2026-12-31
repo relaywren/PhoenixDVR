@@ -1,5 +1,22 @@
 # Building Phoenix DVR
 
+## Required fresh-install preparation checks
+
+Before preparing a release, run `python3 -B -m unittest discover -s tests -p
+test_system_payload.py`. The complete optional system bundle, including theme
+packs, must be accepted and copied byte-for-byte by the preparation code shipped
+inside the final clean-boot archive. Missing core assets, duplicates, links,
+unrelated paths, invalid themes and mismatched theme identities must be refused.
+Do not use only the minimal four-file fixture as release evidence.
+
+The companion Windows source includes `tools/check-install-preparation.py`.
+Run it against the complete assembled USB payload and the final installer ZIP;
+its receipt records package hashes and staged assets. Windows distribution
+packaging enforces the rehearsal before creating ZIPs. Keep that receipt with
+the release, alongside fresh-source Linux tests and the boot-cache gates.
+The rehearsal uses temporary directories and does not establish physical
+installation or cutover acceptance.
+
 Mapped Live TV is documented in `docs/MAPPED-STREAM-PROTOTYPE.md`. Normal tuning
 starts directly on the reserved live tuner while capture builds the rolling map.
 It does not wait for buffer prefill before showing Live TV. First Pause/Play

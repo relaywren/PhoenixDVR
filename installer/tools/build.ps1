@@ -30,7 +30,7 @@ $manifest=Join-Path $Output 'app.manifest'
 $manifestXml=@'
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="2026.12.30.7001" processorArchitecture="amd64" name="Phoenix.Setup" type="win32"/>
+  <assemblyIdentity version="2026.12.31.7101" processorArchitecture="amd64" name="Phoenix.Setup" type="win32"/>
   <description>Phoenix Setup</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security><requestedPrivileges><requestedExecutionLevel level="requireAdministrator" uiAccess="false"/></requestedPrivileges></security>
@@ -42,11 +42,11 @@ $manifestXml=@'
 '@
 [IO.File]::WriteAllText($manifest,$manifestXml,(New-Object Text.UTF8Encoding($false)))
 if ($FactoryTest) {
-  $manifestXml=$manifestXml.Replace('2026.12.30.7001','2026.12.15.4402')
+  $manifestXml=$manifestXml.Replace('2026.12.31.7101','2026.12.15.4402')
   [IO.File]::WriteAllText($manifest,$manifestXml,(New-Object Text.UTF8Encoding($false)))
 }
 if ($Legacy) {
-  $manifestXml=$manifestXml.Replace('2026.12.30.7001','2026.12.17.4413')
+  $manifestXml=$manifestXml.Replace('2026.12.31.7101','2026.12.17.4413')
   [IO.File]::WriteAllText($manifest,$manifestXml,(New-Object Text.UTF8Encoding($false)))
 }
 $testManifest=Join-Path $Output 'app-checks.manifest'

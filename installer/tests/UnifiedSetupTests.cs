@@ -8,6 +8,22 @@ namespace PhoenixSetup {
   static void Call(object obj,string name,params object[] args){obj.GetType().GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic).Invoke(obj,args);}
   static System.Collections.Generic.IEnumerable<Control> All(Control parent){foreach(Control c in parent.Controls){yield return c;foreach(var child in All(c))yield return child;}}
   public static void Run(Action<string,Action> test,Action<bool> assert){
+   test("Wi-Fi page can scroll its last controls clear of the footer",()=>{
+    using(var f=new MainForm(true)){
+     f.Show();f.Size=new System.Drawing.Size(960,760);
+     ((CheckBox)Field(f,"noEthernet")).Checked=true;
+     foreach(bool advanced in new[]{false,true}){
+      ((CheckBox)Field(f,"advView")).Checked=advanced;f.Preview("connect");Application.DoEvents();
+      var page=(FlowLayoutPanel)Field(f,"pConnect");
+      page.AutoScrollPosition=new System.Drawing.Point(0,int.MaxValue);Application.DoEvents();
+      var last=page.Controls.Cast<Control>().Where(c=>c.Visible&&c.Name!=PageSpacing.SpacerName).OrderBy(c=>c.Bottom).Last();
+      if(last.Bottom>page.ClientSize.Height-32)throw new Exception("Bottom clearance: last="+last.Bottom+", viewport="+page.ClientSize.Height+", scroll="+page.AutoScrollPosition+", advanced="+advanced);
+      var refresh=All(page).First(c=>c.Visible&&c.Text=="Refresh network connections");
+      if(!page.RectangleToScreen(page.ClientRectangle).Contains(refresh.RectangleToScreen(refresh.ClientRectangle)))throw new Exception("Refresh clipped: page="+page.RectangleToScreen(page.ClientRectangle)+", control="+refresh.RectangleToScreen(refresh.ClientRectangle)+", advanced="+advanced);
+     }
+     f.Close();
+    }
+   });
    test("Wi-Fi selection shows static settings and restores direct instructions when cleared",()=>{
     using(var f=new MainForm(true)){
      f.Show();f.Preview("ready");Application.DoEvents();
