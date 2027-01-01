@@ -1,0 +1,23 @@
+{
+  "source_release": "2026.12.19-build50",
+  "updater_sha256": "5d96b7909b943568103fd40e708855209eb3050409fc6125811e0bd2802c8cd2",
+  "frontend_files": [
+    "browser.py",
+    "control.sh",
+    "epg_settings.py",
+    "frontend.py",
+    "guide.css",
+    "guide.js",
+    "guide.py",
+    "html-control.sh",
+    "html_frontend.py",
+    "initial_setup.py",
+    "menu.html",
+    "network_settings.py",
+    "phoenix.png",
+    "update_settings.py",
+    "version.txt",
+    "wifi_settings.py",
+    "xmltv.py"
+  ]
+}

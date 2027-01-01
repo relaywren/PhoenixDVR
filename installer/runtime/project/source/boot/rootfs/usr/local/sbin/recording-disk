@@ -1,0 +1,47 @@
+#!/bin/sh
+set -eu
+target=/mnt/recording-disk
+fail() { echo "RECORDING_DISK_STOP: $*" >&2; exit 1; }
+mounted() { awk -v p="$target" '$2==p {found=1} END {exit !found}' /proc/mounts; }
+case "${1:-status}" in
+start)
+ # Match the installer-probed identity before mounting the configured target.
+ . /etc/phoenix/disk.conf || fail 'disk identity /etc/phoenix/disk.conf missing'
+ [ ! -L "$target" ] || fail 'mountpoint symlink'
+ mkdir -p "$target"
+ if ! mounted; then
+  BB=/bin/busybox
+  . /etc/phoenix/storage-resolve.sh || fail 'storage resolver missing'
+  resolve_storage || fail 'storage identity unavailable or ambiguous'
+  if awk -v d="$PHOENIX_DEV" '$1==d {found=1} END {exit !found}' /proc/mounts; then fail 'partition mounted elsewhere'; fi
+  mount -t xfs -o rw,noatime "$PHOENIX_DEV" "$target"
+ fi
+ python3 -I /usr/local/lib/phoenix_storage.py || fail 'storage policy mismatch'
+ awk -v p="$target" '$1 ~ /^\/dev\/sd[a-z]1$/ && $2==p && $3=="xfs" && $4 ~ /(^|,)rw(,|$)/ {ok=1} END {exit !ok}' /proc/mounts || fail 'wrong mount or read-only filesystem'
+ if [ ! -f "$target/phoenix-pvr/settings/.initialized" ]; then
+  python3 -I "$target/alpine-system/data/phoenix/persistence.py" --data "$target/alpine-system/data" --disk "$target" || fail 'persistent settings initialization failed'
+ fi
+ [ ! -L "$target/phoenix-pvr" ] && [ ! -L "$target/phoenix-pvr/recordings" ] || fail 'directory symlink'
+ [ "$(cat "$target/phoenix-pvr/storage-id.txt")" = ALPINE_RECORDING_DISK_V1 ] || fail 'marker incorrect'
+ [ -d "$target/phoenix-pvr/recordings" ] || fail 'recording directory absent'
+ probe="$target/phoenix-pvr/.write-test-$$"
+ (set -C; printf 'disk check\n' > "$probe") || fail 'write test failed'
+ rm "$probe"
+ echo RECORDING_DISK_READY
+ ;;
+stop)
+ if pidof tvheadend >/dev/null; then fail 'Tvheadend still running'; fi
+ if mounted; then
+  python3 -I /usr/local/lib/phoenix_storage.py || fail 'unexpected storage identity'
+  sync
+  if [ "$(cat /run/phoenix-root-mode 2>/dev/null || :)" = PHOENIX_DISK_ROOT_V1 ]; then
+   echo RECORDING_DISK_RETAINED_FOR_ROOT
+   exit 0
+  fi
+  umount "$target"
+ fi
+ echo RECORDING_DISK_UNMOUNTED
+ ;;
+status) grep " $target " /proc/mounts; df -h "$target";;
+*) fail 'usage: disk.sh start|stop|status';;
+esac

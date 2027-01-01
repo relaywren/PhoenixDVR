@@ -1,0 +1,39 @@
+# Proprietary vendor blobs, Alpine downloads and built images stay out of git.
+# artifacts/ holds the known-good private copies (see artifacts/SHA256SUMS).
+artifacts/
+*.tar.gz
+*.so
+*.ko
+__pycache__/
+*.pyc
+# Per-box secrets and answers must never be committed.
+installer/usb/install.conf
+**/config.json
+**/dropbear_*_host_key
+dist/
+
+# Maintained-layout outputs and external inputs (from the device source project).
+.cache/
+downloads/
+vendor-runtime/
+dist/
+release/
+inputs/
+*.tar
+*.img
+*.iso
+**/install.conf
+**/authorized_keys
+**/shadow
+**/*.log
+source/player/mkindex
+source/player/test-player-controls
+source/tuner-manager/test-manager
+source/tuner-manager/test-muxes.txt*
+source/player/phoenix-player
+source/player/test-phoenix-player
+# Update signing keys live outside the source tree; never commit them.
+phoenix-release-keys/
+*private*key*.json
+*.pem
+*.key

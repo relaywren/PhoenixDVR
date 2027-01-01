@@ -1,0 +1,15 @@
+{
+  "project": "Phoenix DVR",
+  "target": "ARMv7 hard-float, vendor glibc 2.18, time32",
+  "source_directory": "source",
+  "runtime_input_directory": "inputs/runtime",
+  "native_output_directory": "dist/native",
+  "release_debug_generation": false,
+  "source_bundle": {
+    "runtime_images_included": false,
+    "compiled_binaries_included": false,
+    "local_reports_included": false,
+    "paths": "relative to the source archive root"
+  },
+  "version": "2026.12.31-build71"
+}

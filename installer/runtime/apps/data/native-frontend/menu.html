@@ -1,0 +1,1075 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Phoenix</title>
+<style>
+/* Written for the DVR's built-in browser (webkitGl39): ES5, no CSS variables.
+   Layout follows the original DVR interface: 1280x720 stage, Texta type, black
+   list surfaces. "Molten" palette (reforged): ember-to-gold focus #b8320b > #e8650f > #f5b42a,
+   gold #f0a020, warm greys F6EEE6 / C7B6A8 / 97877B / 78695F / 3B2C25, panels 1D1310.
+   The page background stays opaque: Chromium runs with WEBKITGL_TRANSPARENT_BACKGROUND=y
+   so that later playback overlays can be transparent. */
+@font-face { font-family: "Texta Medium"; src: url("/fonts/Texta-Medium.ttf"); }
+@font-face { font-family: "Texta Light"; src: url("/fonts/Texta-Light.ttf"); }
+@font-face { font-family: "Texta Bold"; src: url("/fonts/Texta-Bold.ttf"); }
+html, body { margin: 0; width: 1280px; height: 720px; overflow: hidden; background: #000000; }
+body { position: relative; font-family: "Texta Medium", "DejaVu Sans", Arial, sans-serif; color: #f6eee6; }
+
+#header { position: absolute; left: 0; top: 0; width: 1280px; height: 158px;
+          background: linear-gradient(to bottom, #2f1c13 0%, #000000 100%); }
+/* Reforged brand: the phoenix rising from the ashes (phoenix.png), no wordmark. */
+#brand { position: absolute; left: 60px; top: 25px; width: 47px; height: 46px; }
+#brand img { display: block; width: 47px; height: 46px; opacity: 0.75; }
+#bar { position: absolute; left: 127px; top: 37px; width: 2px; height: 23px; background: #78695f; }
+#title { position: absolute; left: 153px; top: 28px; width: 878px; font-size: 32px; line-height: 40px;
+         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#clock { position: absolute; right: 64px; top: 34px; font-family: "Texta Light", sans-serif; font-size: 26px;
+         line-height: 32px; color: #c7b6a8; }
+#subtitle { position: absolute; left: 64px; top: 100px; font-family: "Texta Light", sans-serif; font-size: 24px;
+            line-height: 32px; color: #97877b; }
+#rule { position: absolute; left: 64px; top: 146px; width: 1152px; height: 2px; background: #3b2c25; }
+
+#list { position: absolute; left: 64px; top: 158px; width: 832px; margin: 0; padding: 0; list-style: none; }
+#list li { position: relative; height: 64px; margin-bottom: 8px; border-bottom: 2px solid #3b2c25;
+           white-space: nowrap; overflow: hidden; color: #c7b6a8; }
+#list li .lead { position: absolute; left: 24px; top: 0; width: 150px; line-height: 64px; font-size: 24px;
+                 color: #97877b; overflow: hidden; }
+#list li .name { position: absolute; left: 24px; right: 24px; top: 0; line-height: 64px; font-size: 28px;
+                 overflow: hidden; text-overflow: ellipsis; }
+#list li.haslead .name { left: 186px; }
+#list li.haslead.short .name { left: 110px; }
+/* Channel logo from Tvheadend's imagecache in place of the number; the number comes back if it fails. */
+#list li .icon { display: none; position: absolute; left: 20px; top: 8px; width: 84px; height: 48px; }
+#list li .icon img, #metaIcon img, #osdIcon img { position: absolute; left: 0; top: 0; bottom: 0; margin: auto 0;
+                                                 max-width: 100%; max-height: 100%; }
+#list li .icon img { right: 0; margin: auto; }
+#list li.hasicon .icon { display: block; }
+#list li.hasicon .lead { display: none; }
+#list li.hasicon .name { left: 120px; }
+#list li .dot { display: none; position: absolute; right: 24px; top: 25px; width: 14px; height: 14px;
+                border-radius: 7px; background: #e5302a; }
+#list li.rec .dot { display: block; }
+#list li.rec .name { right: 56px; }
+/* Molten focus: ember red flowing into gold; text stays light with a soft shadow. */
+#list li.sel { background: #e8650f; background: linear-gradient(to right, #b8320b 0%, #e8650f 45%, #f5b42a 100%); border-bottom-color: #f5b42a; color: #fffaf0;
+               text-shadow: 0 1px 2px rgba(60,15,0,0.6); }
+#list li.sel .lead { color: #fffaf0; }
+#list li.sel .dot { background: #ffffff; }
+#list li.empty { border-bottom-color: transparent; }
+
+#meta { position: absolute; left: 928px; top: 158px; width: 288px; height: 424px; padding: 0;
+        background: #1d1310; overflow: hidden; }
+#metaIcon { display: none; position: relative; height: 80px; margin: 24px 24px 0; }
+#metaIcon.on { display: block; }
+/* A theme's picture for the page or highlighted entry (theme.json "pages"); themes place it. */
+#metaArt { display: none; }
+#metaArt.on { display: block; width: 160px; height: 160px; margin: 24px auto 0; }
+#metaKind { margin: 24px 24px 0; font-size: 18px; line-height: 24px; letter-spacing: 1px; color: #f0a020; }
+#metaKind.rec { color: #e5302a; }
+#metaTitle { margin: 8px 24px 0; font-size: 28px; line-height: 32px; color: #f6eee6; max-height: 128px;
+             overflow: hidden; }
+#metaLead { margin: 12px 24px 0; font-family: "Texta Light", sans-serif; font-size: 22px; line-height: 28px;
+            color: #c7b6a8; }
+#metaStatus { position: absolute; left: 24px; right: 24px; bottom: 24px; font-family: "Texta Light", sans-serif;
+              font-size: 22px; line-height: 28px; color: #c7b6a8; }
+#metaStatus.alert { color: #e78c21; }
+#metaStatus.working:before { content: ''; display: inline-block; width: 20px; height: 20px;
+    margin-right: 10px; border: 3px solid #594234; border-top-color: #f0a020;
+    border-radius: 50%; vertical-align: middle;
+    -webkit-animation: update-spin 1s linear infinite; animation: update-spin 1s linear infinite; }
+@-webkit-keyframes update-spin { to { -webkit-transform: rotate(360deg); } }
+@keyframes update-spin { to { transform: rotate(360deg); } }
+
+#pager { position: absolute; left: 64px; top: 600px; width: 832px; height: 4px; background: #3b2c25; }
+#pagerThumb { position: absolute; top: 0; height: 4px; background: #97877b; }
+
+#hints { position: absolute; left: 64px; top: 640px; font-size: 20px; line-height: 32px; color: #97877b;
+         white-space: nowrap; }
+#hints b { display: inline-block; min-width: 24px; height: 28px; line-height: 28px; padding: 0 8px; margin: 0 8px 0 0;
+           border-radius: 4px; background: #3b2c25; color: #f6eee6; font-weight: normal; font-size: 18px;
+           text-align: center; }
+#hints i { display: inline-block; width: 32px; font-style: normal; }
+
+/* Playback: the page goes transparent over the vendor player's video and only the
+   bottom bar (as the stock info bar) is drawn, on pause/FF/RW and briefly after keys. */
+html.playback, body.playback { background: transparent; }
+body.playback #header, body.playback #list, body.playback #meta, body.playback #pager,
+body.playback #hints { display: none; }
+#osd { display: none; position: absolute; left: 0; top: 470px; width: 1280px; height: 250px;
+       background: linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,0.75) 45%, rgba(0,0,0,0.9) 100%); }
+/* Shown on start, on keys and while paused/FF/RW; fades out a few seconds after normal play. */
+body.playback #osd { display: block; opacity: 0; -webkit-transition: opacity 0.6s; transition: opacity 0.6s; }
+body.playback #osd.show { opacity: 1; }
+#osdTitle { position: absolute; left: 64px; top: 92px; width: 900px; font-size: 32px; line-height: 36px;
+            color: #f6eee6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#osdIcon { display: none; position: absolute; left: 64px; top: 80px; width: 108px; height: 60px; }
+#osdIcon.on { display: block; }
+#osdTitle.icon { left: 188px; width: 776px; }
+#osdState { position: absolute; right: 64px; top: 92px; font-size: 28px; line-height: 36px; color: #f6eee6; }
+#osdBar { position: absolute; left: 64px; top: 150px; width: 1152px; height: 6px; background: #3b2c25; }
+#osdFill { position: absolute; left: 0; top: 0; height: 6px; width: 0; background: #e8650f;
+           background: linear-gradient(to right, #b8320b 0%, #e8650f 50%, #f5b42a 100%); }
+#osdThumb { position: absolute; top: -5px; width: 4px; height: 16px; margin-left: -2px; background: #f6eee6; }
+#osdTime { position: absolute; left: 64px; top: 170px; font-family: "Texta Light", sans-serif; font-size: 24px;
+           line-height: 28px; color: #c7b6a8; }
+#osdEnd { position: absolute; right: 64px; top: 170px; font-family: "Texta Light", sans-serif; font-size: 24px;
+          line-height: 28px; color: #c7b6a8; }
+/* Paused scrubber: target marker on the bar and its time above it. */
+#osdTarget { display: none; position: absolute; top: -9px; width: 12px; height: 24px; margin-left: -6px;
+             background: #f0a020; border: 2px solid #f6eee6; border-radius: 3px; }
+#osdScrub { display: none; position: absolute; top: 108px; width: 160px; text-align: center;
+            font-size: 26px; line-height: 32px; color: #f6eee6; }
+#osd.scrub #osdTarget, #osd.scrub #osdScrub { display: block; }
+/* Live TV: channel above the programme title, what is on next under the bar. */
+#osdChan { position: absolute; left: 64px; top: 50px; width: 900px; font-size: 24px; line-height: 28px;
+           color: #c7b6a8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#osdChan.icon { left: 188px; width: 776px; }
+#osdChan b { color: #f6eee6; font-weight: normal; margin-right: 14px; }
+#osdChan i { font-style: normal; color: #ff5a3c; margin-left: 14px; }
+#osdNext { position: absolute; left: 64px; top: 206px; width: 1152px; font-family: "Texta Light", sans-serif;
+           font-size: 22px; line-height: 26px; color: #c7b6a8; white-space: nowrap; overflow: hidden;
+           text-overflow: ellipsis; }
+#osdNext b { font-family: "Texta Medium", sans-serif; font-weight: normal; color: #f6eee6; margin-right: 12px; }
+/* Number entry and short notices (Recording ..., No channel 47), top right. */
+#keys { display: none; position: absolute; right: 64px; top: 140px; min-width: 120px; max-width: 640px;
+        padding: 12px 22px; background: rgba(0,0,0,0.8); border-radius: 6px; text-align: right;
+        font-size: 30px; line-height: 36px; color: #f6eee6; white-space: nowrap; overflow: hidden; }
+/* Web interface pairing code: on top of everything (menu, guide, playback) until it expires. */
+#pair { display: none; position: absolute; left: 400px; top: 220px; width: 480px; height: 280px; z-index: 50;
+        background: #1d1310; border: 2px solid #f0a020; border-radius: 8px; text-align: center; }
+#pair.show { display: block; }
+html.standby #pair { display: none; }
+#pairHead { margin-top: 34px; font-size: 30px; line-height: 36px; color: #f6eee6; }
+#pairCode { margin-top: 26px; font-family: "Texta Bold", sans-serif; font-size: 84px; line-height: 92px;
+            letter-spacing: 12px; color: #f5b42a; }
+#pairNote { margin-top: 22px; font-family: "Texta Light", sans-serif; font-size: 24px; line-height: 30px; color: #c7b6a8; }
+#keys.digits { font-size: 48px; line-height: 56px; letter-spacing: 4px; }
+body.playback #keys.show { display: block; }
+/* Menu over live TV (Menu or Guide while watching): the menu is drawn slightly transparent
+   and the live picture carries on behind it. With nothing playing the menu stays opaque. */
+html.overlay { background: transparent; }
+body.overlay { background: rgba(0,0,0,0.55); }
+body.playback.overlay #header, body.playback.overlay #list, body.playback.overlay #meta,
+body.playback.overlay #pager, body.playback.overlay #hints { display: block; }
+body.overlay #osd { display: none; }
+body.overlay #header { background: linear-gradient(to bottom, rgba(47,28,19,0.88) 0%, rgba(0,0,0,0.35) 100%); }
+body.overlay #meta { background: rgba(29,19,16,0.82); }
+body.overlay #list li { background: rgba(0,0,0,0.35); }
+body.overlay #list li.sel { background: #e8650f; background: linear-gradient(to right, #b8320b 0%, #e8650f 45%, #f5b42a 100%); }
+body.overlay .gLogo, body.overlay .gCell { background: rgba(29,19,16,0.82); }
+body.overlay .gRow.cur .gLogo { background: rgba(47,28,19,0.88); }
+body.overlay .gCell.now { background: rgba(35,34,32,0.85); }
+body.overlay .gCell.none { background: rgba(18,11,8,0.7); }
+body.overlay .gCell.sel { background: #e8650f; background: linear-gradient(to right, #b8320b 0%, #e8650f 45%, #f5b42a 100%); }
+body.overlay #gInfo { background: rgba(29,19,16,0.85); }
+body.overlay #gPic { background-color: rgba(47,28,19,0.85); }
+/* The guide over live TV shows only the guide: not the menu list behind it. */
+body.playback.overlay.guide #subtitle, body.playback.overlay.guide #rule, body.playback.overlay.guide #list,
+body.playback.overlay.guide #meta, body.playback.overlay.guide #pager, body.playback.overlay.guide #hints { display: none; }
+/* Network settings: number entry for addresses. */
+#hints .red { background: #c62a22; }
+
+/* Start-up screen: shown from the moment the display is up until the TV backend runs. */
+#boot { display: none; position: absolute; left: 0; top: 0; width: 1280px; height: 720px;
+        background: #000; }
+body.booting #boot { display: block; }
+body.booting > * { visibility: hidden; }
+body.booting #boot, body.booting #boot * { visibility: visible; }
+body.booting #pair, body.booting #pair * { visibility: visible; }
+#bootLogo { position: absolute; left: 570px; top: 190px; width: 140px; height: 137px; }
+#bootLogo, #bootNote, #bootTrack { display: none; }
+#bootText { position: absolute; left: 0; top: 340px; width: 1280px; text-align: center; font-size: 34px;
+            line-height: 40px; color: #f6eee6; }
+#bootNote { position: absolute; left: 0; top: 430px; width: 1280px; text-align: center; font-family: "Texta Light", sans-serif;
+            font-size: 24px; line-height: 30px; color: #97877b; }
+#bootTrack { position: absolute; left: 490px; top: 490px; width: 300px; height: 4px; background: #3b2c25; overflow: hidden; }
+#bootFill { position: absolute; left: -90px; top: 0; width: 90px; height: 4px;
+            background: linear-gradient(to right, #b8320b, #e8650f, #f5b42a);
+            -webkit-animation: bootSweep 1.6s linear infinite; animation: bootSweep 1.6s linear infinite; }
+@-webkit-keyframes bootSweep { from { left: -90px; } to { left: 300px; } }
+@keyframes bootSweep { from { left: -90px; } to { left: 300px; } }
+
+/* Standby: nothing on screen (the power LED shows standby). */
+html.standby, body.standby { background: #000; }
+body.standby > * { display: none !important; }
+/* Volume indicator, top right, for a few seconds after a volume key. */
+#vol { display: none; position: absolute; right: 64px; top: 48px; width: 320px; height: 76px;
+       background: rgba(0,0,0,0.8); border-radius: 6px; }
+body.playback #vol.show { display: block; }
+#volLabel { position: absolute; left: 20px; top: 10px; font-size: 22px; line-height: 26px; color: #f6eee6; }
+#volValue { position: absolute; right: 20px; top: 10px; font-size: 22px; line-height: 26px; color: #c7b6a8; }
+#volBars { position: absolute; left: 20px; top: 46px; width: 280px; height: 14px; }
+#volBars div { float: left; width: 11px; height: 14px; margin-right: 3px; background: #3b2c25; }
+#volBars div.on { background: #f0a020; }
+#vol.muted #volBars div.on { background: #78695f; }
+
+/* First-run welcome and live configuration progress. */
+#setup { display:none; position:absolute; left:64px; top:176px; width:1152px; height:486px; }
+body.setup #setup { display:block; }
+body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { display:none; }
+#setupHeading { font-size:40px; line-height:48px; color:#f6eee6; }
+#setupMessage { margin-top:14px; font-size:28px; line-height:36px; color:#f0a020; }
+#setupDetail { margin-top:8px; font-size:23px; line-height:30px; color:#c7b6a8; }
+#setupTrack { margin-top:24px; height:8px; width:1152px; background:#3b2c25; }
+#setupFill { height:8px; background:linear-gradient(to right,#b8320b,#f5b42a); width:0; }
+#setupCount { margin-top:10px; font-size:22px; color:#c7b6a8; height:28px; }
+#setupSteps { position:absolute; left:0; top:226px; width:440px; font-size:23px; line-height:34px; color:#78695f; }
+#setupSteps .current { color:#f0a020; }
+#setupSteps .done { color:#c7b6a8; }
+#setupFound { position:absolute; left:500px; top:226px; width:652px; }
+#setupFoundTitle { color:#f0a020; font-size:20px; margin-bottom:7px; }
+#setupNames { color:#c7b6a8; font-size:22px; line-height:27px; height:162px; overflow:hidden; }
+#setupNames div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#setupButton { position:absolute; left:0; bottom:0; min-width:200px; height:58px; padding:0 30px; border:2px solid #f5b42a;
+ font-family:"Texta Medium",sans-serif; font-size:28px; color:#fffaf0; background:linear-gradient(to right,#b8320b,#e8650f,#f5b42a); }
+#setup.waiting #setupTrack, #setup.waiting #setupCount, #setup.waiting #setupSteps, #setup.waiting #setupFound { display:none; }
+#setup.waiting #setupMessage { margin-top:44px; }
+#setup.error #setupMessage { color:#ffa37b; max-height:108px; overflow:hidden; }
+#setup.error #setupTrack, #setup.error #setupCount, #setup.error #setupSteps, #setup.error #setupFound { display:none; }
+
+/* The same remote navigation drives a centred popup for backend option lists. */
+body.recording-selector #list { left: 190px; width: 850px; padding: 16px;
+    background: #241c18; border: 2px solid #b98745; border-radius: 12px;
+    box-shadow: 0 0 0 1600px rgba(0,0,0,0.65); z-index: 10; }
+body.recording-selector #list li { height: 54px; margin-bottom: 6px; }
+body.recording-selector #list li .name { line-height: 54px; font-size: 25px; }
+body.recording-selector #meta { display: none; }
+#choiceNote { display: none; }
+body.recording-selector #choiceNote { display: block; position: absolute; left: 190px; top: 580px;
+    width: 880px; max-height: 78px; overflow: hidden; font-size: 19px; line-height: 26px; z-index: 11; }
+body.recording-selector #hints { top: 682px; }
+body.recording-selector #title, body.recording-selector #subtitle,
+body.recording-selector #hints, body.recording-selector #pager { z-index: 11; }
+</style>
+<style>
+#scheduleTabs { display: none; position: absolute; top: 127px; left: 60px; z-index: 12; }
+#scheduleTabs span { display: inline-block; padding: 7px 22px; color: #c7b6a8; background: #2f1c13; }
+#scheduleTabs span.active { color: #f6eee6; background: #b8320b; border-bottom: 3px solid #f5b42a; }
+body.scheduled-page #list { top: 183px; }
+#setupChoices { display: none; margin: 18px 0; }
+#setup.error #setupChoices, #setup.running #setupChoices { display: block; }
+#infoPanel { display: none; position: absolute; left: 64px; right: 64px; top: 300px; padding: 24px;
+    white-space: pre-line; font-size: 25px; background: rgba(0,0,0,0.9); z-index: 12; }
+body.playback.overlay.no-video { background: #120b08; }
+body:not(.playback) #infoPanel, body.overlay #infoPanel { display: none !important; }
+#subtitleImage { display:none; position:absolute; left:0; top:0; width:1280px; height:720px; z-index:10; pointer-events:none; }
+#subtitleText { position:absolute; left:10%; right:10%; bottom:48px; white-space:pre-line; text-align:center;
+    color:#fff; font:44px/1.2 Arial,Helvetica,"DejaVu Sans",sans-serif; text-transform:none; z-index:11; pointer-events:none; }
+#subtitleText .captionLine { display:inline-block; max-width:100%; box-sizing:border-box; padding:3px 10px;
+    background:#000; white-space:pre-wrap; word-wrap:break-word; }
+#osd.show ~ #subtitleText { bottom:212px; }
+body:not(.playback) #subtitleText, body.overlay #subtitleText { display:none; }
+body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !important; }
+#setupChoices div { padding: 8px 16px; font-size: 24px; }
+#setupChoices div.selected { background: #b8320b; color: #f6eee6; }
+#setup.epg-choice #setupChoices { display: block; position: absolute; top: 210px; left: 0; width: 1100px; margin: 0; }
+#setup.epg-choice #setupChoices div { font-size: 22px; line-height: 26px; padding: 3px 16px; }
+#setup.epg-choice #setupHeading { font-size: 34px; line-height: 40px; }
+#setup.epg-choice #setupMessage { font-size: 24px; line-height: 30px; }
+#setup.epg-choice #setupDetail { font-size: 20px; line-height: 26px; }
+#setup.epg-choice #setupTrack, #setup.epg-choice #setupSteps, #setup.epg-choice #setupFound { display: none; }
+</style>
+<link rel="stylesheet" href="/guide.css">
+</head>
+<body>
+<div id="header">
+  <div id="brand"><img src="/phoenix.png" width="47" height="46" alt=""></div>
+  <div id="bar"></div>
+  <div id="title">Home</div>
+  <div id="clock"></div>
+  <div id="subtitle"></div>
+  <div id="rule"></div>
+</div>
+<ul id="list"></ul>
+<div id="scheduleTabs" role="tablist" aria-label="Scheduled recordings"></div>
+<div id="meta">
+  <img id="metaArt" alt="">
+  <div id="metaIcon"></div>
+  <div id="metaKind"></div>
+  <div id="metaTitle"></div>
+  <div id="metaLead"></div>
+  <div id="metaStatus">Loading...</div>
+</div>
+<div id="pager"><div id="pagerThumb"></div></div>
+
+<div id="setup" role="region" aria-label="Initial setup">
+ <div id="setupHeading"></div><div id="setupMessage" aria-live="polite"></div><div id="setupDetail"></div>
+ <div id="setupTrack"><div id="setupFill"></div></div><div id="setupCount"></div>
+ <div id="setupSteps"></div><div id="setupFound"><div id="setupFoundTitle"></div><div id="setupNames"></div></div>
+ <div id="setupChoices"></div><button id="setupButton" type="button">Start</button>
+</div>
+
+<div id="hints"><b>OK</b>Select<i></i><b>BACK</b>Return<i></i><b>&#9664; &#9654;</b>Page</div>
+<div id="choiceNote"></div>
+<div id="guide">
+  <div id="gDay"></div><div id="gTimes"></div><div id="gNowTag"></div>
+  <div id="gRows"></div><div id="gNow"></div><div id="gClock"></div>
+  <div id="gScroll"><div id="gThumb"></div></div>
+  <div id="gInfo">
+    <div id="gPic"><div id="gPicNum"></div><div id="gPicName"></div></div>
+    <div id="gText">
+      <div id="gTitle"><span id="gTitleText"></span><span id="gBadge"></span></div>
+      <div id="gEpisode"></div><div id="gDesc"></div><div id="gWhen"></div>
+    </div>
+  </div>
+</div>
+<div id="osd"><div id="osdIcon"></div><div id="osdChan"></div><div id="osdTitle"></div><div id="osdState"></div>
+  <div id="osdBar"><div id="osdFill"></div><div id="osdThumb"></div><div id="osdTarget"></div></div>
+  <div id="osdScrub"></div>
+  <div id="osdTime"></div><div id="osdEnd"></div><div id="osdNext"></div></div>
+<div id="keys"></div>
+<div id="infoPanel"></div>
+<img id="subtitleImage" alt="Subtitles">
+<div id="subtitleText"></div>
+<div id="boot"><img id="bootLogo" src="/phoenix.png" width="140" height="137" alt="">
+  <div id="bootText">Phoenix is starting up, please wait</div><div id="bootNote"></div>
+  <div id="bootTrack"><div id="bootFill"></div></div></div>
+<div id="pair"><div id="pairHead">Pair a phone or computer</div><div id="pairCode"></div>
+  <div id="pairNote">Type this code in the Phoenix web page</div></div>
+<div id="vol"><div id="volLabel">Volume</div><div id="volValue"></div><div id="volBars"></div></div>
+<script src="/guide.js"></script>
+<script>
+(function () {
+    'use strict';
+    var TOKEN = '__MENU_TOKEN__';
+    var ROWS = 6;
+    var view = null;
+    var busy = false;
+    var requestCount = 0;
+    var bootSkipped = false;   // a key on the start-up screen shows the menu straight away
+
+    // the DVR trial: Up 38, Down 40, OK 1073741994 (U+400000AA), Back 213 (U+00D5).
+    // Left/Right follow the Chromium IR log (37/39). Other aliases are kept for desktop preview.
+    var KEYS = {
+        38: 'UP', 40: 'DOWN', 37: 'LEFT', 39: 'RIGHT',
+        13: 'OK', 1073741994: 'OK', 170: 'OK',
+        213: 'BACK', 8: 'BACK', 27: 'BACK', 461: 'BACK', 166: 'BACK', 10009: 'BACK'
+    };
+    // Remote keys from the stock UI's own key map (same browser): numbers, CH+/-, Record,
+    // Info and Power (93 toggles; 91/92 are discrete on/off).
+    var LIVE_KEYS = { 1073741869: 'CH_UP', 1073741867: 'CH_DOWN', 210: 'RECORD', 209: 'INFO',
+                      33: 'CH_UP', 34: 'CH_DOWN' };
+    var POWER_KEYS = { 93: 'TOGGLE', 91: 'ON', 92: 'OFF' };
+    var GUIDE_KEYS = { 224: 1, 458: 1 };   // stock KEY_GUIDE; 458 = standard HbbTV Guide
+    var MENU_KEYS = { 1073742338: 1, 36: 1 };   // stock KEY_MENU; Home for desktop preview
+    var RED_KEYS = { 403: 1 };                  // stock KEY_RED: delete recordings or schedules
+    var STOP_KEYS = { 413: 1 };
+    var TEXT_KEYS = { 230: 1, 115: 1, 459: 1, 460: 1, 84: 1 };
+    var LIVE_PAUSE_KEYS = { 1073741994: 'pause', 13: 'pause', 40: 'pause', 37: 'left', 412: 'rewind', 19: 'pause', 179: 'pause', 415: 'pause' };
+    // On the frozen live picture (paused at live): Play/Pause/OK/Up carry on from it, and
+    // Left/Right/RW/FF hand it to the player with the requested position or speed.
+    var FROZEN_KEYS = { 1073741994: 'play', 13: 'play', 38: 'play', 19: 'play', 179: 'play', 415: 'play',
+                        37: 'left', 39: 'right', 412: 'rewind', 417: 'forward' };
+    var NAMES = { ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
+                  Up: 'UP', Down: 'DOWN', Left: 'LEFT', Right: 'RIGHT', Enter: 'OK',
+                  Escape: 'BACK', Backspace: 'BACK', BrowserBack: 'BACK', GoBack: 'BACK' };
+
+    // Page titles from the controller are upper case; show them the way the stock UI did.
+    var TITLES = { 'PHOENIX': 'Home', 'LIVE TV': 'Live TV', 'GUIDE - SELECT CHANNEL': 'TV Guide',
+                   'RECORDINGS': 'Recordings', 'SCHEDULED RECORDINGS': 'Scheduled Recordings',
+                   'SETTINGS': 'Settings', 'DEVICE INFO': 'Device info', 'RESTART': 'Restart',
+                   'EPG SETTINGS': 'EPG settings', 'SELECT EPG FEED': 'Select EPG feed',
+                   'NETWORK CONFIGURATION': 'Network configuration', 'ETHERNET': 'Ethernet',
+                   'WI-FI ADDRESS': 'Wi-Fi address', 'WI-FI': 'Wi-Fi network',
+                   'EPG SOURCE': 'EPG source', 'EPG CHANNEL MAPPING': 'EPG channel mapping', 'THEMES': 'Themes' };
+    var SUBTITLES = { 'channels-enabled': 'Select which channels should be enabled',
+                      'channel-config': 'Manage channels and scanning', 'remote-control': 'Configure your remote',
+                      home: 'What would you like to watch?', live: 'Select a channel to watch',
+                      guide: 'Select a channel to see what’s on', events: 'Select a programme to record',
+                      recordings: 'Your recordings', scheduled: 'Upcoming recordings', confirm: '',
+                      resume: 'Carry on where you left off?', settings: 'Choose a setting',
+                      'delete-recording': 'Delete this recording?', network: 'Ethernet and Wi-Fi',
+                      'net-iface': 'Addresses for this connection', 'net-edit': 'Type the address with the number keys',
+                      wifi: 'Wi-Fi network',
+                      'device-info': 'About your Phoenix device', themes: 'Choose how the menu looks' };
+    var KINDS = { home: 'MENU', live: 'CHANNEL', guide: 'CHANNEL', events: 'PROGRAMME',
+                  recordings: 'RECORDING', scheduled: 'SCHEDULED', confirm: 'RECORD',
+                  resume: 'RECORDING', settings: 'SETTINGS', 'device-info': 'DEVICE INFO',
+                  'delete-recording': 'DELETE', network: 'NETWORK', 'net-iface': 'NETWORK', 'net-edit': 'ADDRESS',
+                  wifi: 'WI-FI', themes: 'THEME' };
+    var TIME = /^([A-Z][a-z]{2} \d{2} \d{2}:\d{2}) (.*)$/;
+    var NUMBER = /^(\d+(?:\.\d+)?) (.*)$/;
+    var LIVE_PREFIX = 'RECORDING NOW - ';
+
+    function $(id) { return document.getElementById(id); }
+
+    // Split a controller row into an optional lead column (channel number or start time) and a name.
+    function parse(row, page) {
+        var out = { lead: '', name: row, rec: false };
+        if (row.indexOf(LIVE_PREFIX) === 0) {
+            out.rec = true;
+            out.name = row.substring(LIVE_PREFIX.length);
+        }
+        var m = null;
+        if (page === 'live' || page === 'guide') { m = NUMBER.exec(out.name); }
+        else if (page === 'events' || page === 'recordings' || page === 'scheduled') { m = TIME.exec(out.name); }
+        if (m) { out.lead = m[1]; out.name = m[2]; out.short = page === 'live' || page === 'guide'; }
+        return out;
+    }
+
+    function request(method, path, body, done) {
+        var xhr = new XMLHttpRequest(), finished = false;
+        xhr.open(method, path, true);
+        xhr.timeout = 15000;
+        if (body) {
+            xhr.setRequestHeader('Content-Type', 'application/json');
+            xhr.setRequestHeader('X-Menu-Token', TOKEN);
+        }
+        function finish(failed) {
+            if (finished) { return; }
+            finished = true;
+            requestCount--;
+            var data = null;
+            if (!failed && xhr.status === 200) {
+                try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
+            }
+            if (done) { done(data); }
+        }
+        xhr.onreadystatechange = function () { if (xhr.readyState === 4) { finish(false); } };
+        xhr.onerror = xhr.ontimeout = function () { finish(true); };
+        requestCount++;
+        xhr.send(body ? JSON.stringify(body) : null);
+    }
+
+    function setText(id, value) { $(id).textContent = value || ''; }
+
+    // Channel logos (/img/<n>, Tvheadend imagecache). A logo that fails once is not tried
+    // again, and its spot falls back to the channel number.
+    var badIcons = {};
+    function logo(box, url, failed) {
+        while (box.firstChild) { box.removeChild(box.firstChild); }
+        if (!url || badIcons[url]) { return false; }
+        var img = document.createElement('img');
+        img.onerror = function () {
+            badIcons[url] = true;
+            if (img.parentNode) { img.parentNode.removeChild(img); }
+            if (failed) { failed(); }
+        };
+        img.src = url;
+        box.appendChild(img);
+        return true;
+    }
+    var shownIcons = { metaIcon: '', osdIcon: '' };
+    function setIcon(id, url, onClass) {
+        if (shownIcons[id] === url && (!url || !badIcons[url])) { return; }
+        shownIcons[id] = url;
+        var box = $(id), on = logo(box, url, function () { box.className = ''; if (onClass) { onClass(false); } });
+        box.className = on ? 'on' : '';
+        if (onClass) { onClass(on); }
+    }
+
+    function renderSetup(state) {
+        var panel = $('setup');
+        panel.className = state.state;
+        setText('setupHeading', state.heading);
+        setText('setupMessage', state.message);
+        setText('setupDetail', state.detail || (state.state === 'error' ? 'Press Retry to try again. Your progress log has been saved.' : ''));
+        var total = +state.total || 0, current = +state.current || 0;
+        $('setupFill').style.width = (total ? Math.max(0, Math.min(100,100*current/total)) : 0)+'%';
+        setText('setupCount', total ? current+' of '+total+' — '+(state.mapped_count || state.service_count || state.found || 0)+' found' : '');
+        var choices = $('setupChoices');
+        while (choices.firstChild) { choices.removeChild(choices.firstChild); }
+        for (var c = 0; c < (state.choices || []).length; c++) {
+            var option = document.createElement('div');
+            option.textContent = state.choices[c];
+            option.className = c === state.selected ? 'selected' : '';
+            choices.appendChild(option);
+        }
+        if (state.choices && state.count) { setText('setupCount', state.position + ' of ' + state.count); }
+        var stages = ['configuring','sweep','capacity','discovery','mapping','icons','complete'];
+        var labels = ['Configuring TV Headend','Multiplex scan','Checking reception','Finding channel names','Channel mapping','Finishing configuration'];
+        var active = stages.indexOf(state.stage), steps = $('setupSteps');
+        while (steps.firstChild) { steps.removeChild(steps.firstChild); }
+        for (var i=0; i<labels.length; i++) {
+            var row = document.createElement('div');
+            row.className = i === active ? 'current' : (i < active ? 'done' : '');
+            row.textContent = (i < active ? '\u2713 ' : (i === active ? '\u203a ' : '  '))+labels[i];
+            steps.appendChild(row);
+        }
+        var channels = state.channels || [], muxes = state.muxes || [];
+        var names = channels.length ? channels : muxes;
+        setText('setupFoundTitle', channels.length ? channels.length+' channel names found' : (muxes.length ? muxes.length+' multiplexes found' : ''));
+        var box = $('setupNames');
+        while (box.firstChild) { box.removeChild(box.firstChild); }
+        for (var n=Math.max(0,names.length-6); n<names.length; n++) {
+            var item=document.createElement('div'); item.textContent=names[n]; box.appendChild(item);
+        }
+        var button=$('setupButton'); button.style.display=state.button ? 'block' : 'none';
+        button.textContent=state.button || ''; button.disabled=!state.button;
+    }
+
+    // A new theme (chosen on the TV or the web page): load the page again in its colours.
+    function themeChanged(data) {
+        if (data && data.theme && window.PHOENIX_THEME && data.theme !== window.PHOENIX_THEME) {
+            window.location.reload();
+            return true;
+        }
+        return false;
+    }
+
+    // Theme pictures: by "page:item" (the highlighted entry), then page, then "*".
+    var shownArt = { metaArt: '', brand: '' };
+    function artFor(group, v) {
+        var map = (window.PHOENIX_ART || {})[group] || {};
+        var page = v.setup ? 'setup' : v.page;
+        return (v.item && map[page + ':' + v.item]) || map[page] || map['*'] || '';
+    }
+    function renderArt(v) {
+        var art = v.playback && !v.overlay ? '' : artFor('pages', v);
+        if (art !== shownArt.metaArt) {
+            shownArt.metaArt = art;
+            if (art) { $('metaArt').src = art; }
+            $('metaArt').className = art ? 'on' : '';
+            $('meta').className = art ? 'art' : '';
+        }
+        var title = artFor('titles', v) || '/phoenix.png';
+        if (title !== shownArt.brand) {
+            shownArt.brand = title;
+            $('brand').firstChild.src = title;
+            $('brand').className = title === '/phoenix.png' ? '' : 'art';
+        }
+    }
+
+    function render(next) {
+        if (!next) {
+            setText('metaStatus', 'Menu service not responding. Retrying...');
+            $('metaStatus').className = 'alert';
+            return;
+        }
+        if (themeChanged(next)) { return; }
+        view = next;
+        renderPair(view);
+        renderArt(view);
+        var tabs = $('scheduleTabs');
+        tabs.style.display = view.page === 'scheduled' && !view.setup ? 'block' : 'none';
+        while (tabs.firstChild) { tabs.removeChild(tabs.firstChild); }
+        for (var tab = 0; tab < (view.schedule_tabs || []).length; tab++) {
+            var tabElement = document.createElement('span');
+            tabElement.textContent = view.schedule_tabs[tab];
+            tabElement.className = tab === view.schedule_tab ? 'active' : '';
+            tabs.appendChild(tabElement);
+        }
+        var playClass = view.playback ? (view.overlay ? 'playback overlay' : 'playback') : '';
+        if (view.booting && !bootSkipped && !view.setup && !view.standby) { playClass = 'booting'; }
+        document.body.className = view.standby ? 'standby' : (view.setup ? 'setup' : playClass +
+            (view.page === 'recording-choice' ? ' recording-selector' : '') +
+            (view.page === 'scheduled' ? ' scheduled-page' : ''));
+        setText('bootNote', view.booting || '');
+        document.documentElement.className = view.standby ? 'standby' : playClass;
+        if (view.overlay && !view.menu_video) { document.body.className += ' no-video'; }
+        if (view.standby) { if (window.Guide) { window.Guide.hide(); } return; }
+        if (view.setup) {
+            if (window.Guide) { window.Guide.hide(); }
+            setText('title', 'Welcome'); setText('subtitle', 'Let’s get your channels ready'); setText('clock', view.clock);
+            renderSetup(view.setup); return;
+        }
+        if (view.playback) { renderOsd(view); }
+        // The programme guide page is drawn as a grid by guide.js (also over live TV).
+        if (window.Guide) {
+            if (view.page === 'guide' && (!view.playback || view.overlay)) { window.Guide.show(view); }
+            else { window.Guide.hide(); }
+        }
+        renderHints(view);
+        setText('title', TITLES[view.title] || view.title);
+        setText('subtitle', view.page === 'scheduled' ? '' : (view.update_busy ? 'Please wait...' : (SUBTITLES[view.page] !== undefined ? SUBTITLES[view.page] : '')));
+        setText('choiceNote', view.page === 'recording-choice' ? view.status : '');
+        if (view.page === 'recording-choice') {
+            setText('subtitle', 'Select an option (' + view.choice_position + ' of ' + view.choice_count + ')');
+        }
+        setText('clock', view.clock);
+
+        var list = $('list');
+        while (list.firstChild) { list.removeChild(list.firstChild); }
+        var focused = null;
+        for (var i = 0; i < ROWS; i++) {
+            var li = document.createElement('li');
+            var row = view.rows[i];
+            if (row === undefined) {
+                li.className = 'empty';
+            } else {
+                var item = parse(row, view.page);
+                var cls = [];
+                if (item.lead) {
+                    var lead = document.createElement('div');
+                    lead.className = 'lead';
+                    lead.textContent = item.lead;
+                    li.appendChild(lead);
+                    cls.push(item.short ? 'haslead short' : 'haslead');
+                    item.icon = view.icons && view.icons[i] || '';
+                    var icon = document.createElement('div');
+                    icon.className = 'icon';
+                    if (logo(icon, item.icon, (function (row) {
+                        return function () { row.className = row.className.replace(/(^| )hasicon\b/, ''); };
+                    }(li)))) { cls.push('hasicon'); }
+                    li.appendChild(icon);
+                }
+                var name = document.createElement('div');
+                name.className = 'name';
+                name.textContent = item.name;
+                li.appendChild(name);
+                var dot = document.createElement('div');
+                dot.className = 'dot';
+                li.appendChild(dot);
+                if (item.rec) { cls.push('rec'); }
+                if (i === view.selected) { cls.push('sel'); focused = item; }
+                li.className = cls.join(' ');
+            }
+            list.appendChild(li);
+        }
+
+        // Right-hand detail panel, as on the stock recordings and guide surfaces.
+        var kind = KINDS[view.page] || '';
+        if (focused && focused.rec) { kind = 'RECORDING NOW'; }
+        setText('metaKind', focused ? kind : '');
+        $('metaKind').className = focused && focused.rec ? 'rec' : '';
+        setText('metaTitle', focused ? focused.name : '');
+        setText('metaLead', focused ? focused.lead : '');
+        setIcon('metaIcon', focused && focused.icon || '');
+        setText('metaStatus', view.status);
+        var alert = /error|scheduled|not responding/i.test(view.status) && !/ of /.test(view.status);
+        $('metaStatus').className = view.update_busy ? 'working' : (alert ? 'alert' : '');
+
+        // Page position bar under the list.
+        var m = /^(\d+) of (\d+)$/.exec(view.status);
+        var thumb = $('pagerThumb');
+        if (m && +m[2] > ROWS) {
+            var pages = Math.ceil(+m[2] / ROWS), page = Math.floor((+m[1] - 1) / ROWS);
+            thumb.style.width = Math.max(40, Math.round(832 / pages)) + 'px';
+            thumb.style.left = Math.round((832 - Math.max(40, Math.round(832 / pages))) * page / (pages - 1)) + 'px';
+            $('pager').style.visibility = 'visible';
+        } else {
+            $('pager').style.visibility = 'hidden';
+        }
+    }
+
+    // Key hints under the list: the red button deletes on the recordings page.
+    var hintsShown = '';
+    function renderHints(v) {
+        var kind = v.page === 'scheduled' ? 'schedule' : (v.page === 'recordings' ? 'rec' :
+            (v.page === 'net-edit' ? 'edit' : (v.overlay ? 'overlay' : '')));
+        if (kind === hintsShown) { return; }
+        hintsShown = kind;
+        var box = $('hints');
+        while (box.firstChild) { box.removeChild(box.firstChild); }
+        var parts = kind === 'edit' ? [['0-9', 'Type'], ['\u25B6', 'Next part'], ['\u25C0', 'Delete'], ['OK', 'Done'], ['BACK', 'Cancel']] :
+            [['OK', 'Select'], ['BACK', 'Return'], ['\u25C0 \u25B6', 'Page']];
+        if (kind === 'rec') { parts.push(['', 'Delete', 'red']); }
+        if (kind === 'schedule') { parts = [['\u25C0 \u25B6', 'Tabs'], ['OK', 'Edit'], ['BACK', 'Return'], ['', 'Delete', 'red']]; }
+        if (kind === 'overlay') { parts.push(['MENU', 'Hide menu']); }
+        for (var i = 0; i < parts.length; i++) {
+            var b = document.createElement('b');
+            b.textContent = parts[i][0];
+            if (parts[i][2]) { b.className = parts[i][2]; }
+            box.appendChild(b);
+            box.appendChild(document.createTextNode(parts[i][1]));
+            if (i < parts.length - 1) { box.appendChild(document.createElement('i')); }
+        }
+    }
+
+    // ---- Playback bar ----
+    var osdUntil = 0, wasPlayback = false, wasTrick = false, wasAtLive = false;
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+    function hms(seconds) {
+        seconds = Math.max(0, Math.floor(seconds));
+        var h = Math.floor(seconds / 3600), m = Math.floor(seconds / 60) % 60, s = seconds % 60;
+        return (h ? h + ':' + pad(m) : m) + ':' + pad(s);
+    }
+    function renderCaptions(value) {
+        var target = $('subtitleText');
+        if (target._caption === value) { return; }
+        target._caption = value;
+        while (target.firstChild) { target.removeChild(target.firstChild); }
+        if (!value) { return; }
+        var lines = value.split('\n');
+        for (var line = 0; line < lines.length; line++) {
+            if (line) { target.appendChild(document.createElement('br')); }
+            if (!lines[line]) { continue; }
+            var box = document.createElement('span');
+            box.className = 'captionLine'; box.textContent = lines[line]; target.appendChild(box);
+        }
+    }
+    function renderOsd(v) {
+        var p = v.playing || {}, st = p.player, now = Date.now();
+        var subtitle = $('subtitleImage');
+        subtitle.style.display = p.subtitles && p.subtitle_bitmap ? 'block' : 'none';
+        renderCaptions(p.subtitles ? (p.subtitle_text || '') : '');
+        if (p.subtitle_text) { subtitle.style.display='none'; }
+        if (p.subtitles && p.subtitle_bitmap && subtitle._revision !== p.subtitle_revision) {
+            subtitle._revision = p.subtitle_revision;
+            subtitle.src = '/api/subtitle.png?revision=' + p.subtitle_revision;
+        }
+        if (!wasPlayback) { osdUntil = now + 6000; wasTrick = false; }   // show on start
+        var trick = !!st && (st.state !== 1 || st.rate !== 1000);
+        if (p.at_live && !wasAtLive) { osdUntil = Math.max(osdUntil, now + 3000); }
+        wasAtLive = !!p.at_live;
+        if (wasTrick && !trick) { osdUntil = Math.max(osdUntil, now + 3000); }  // fade after resume
+        wasTrick = trick;
+        var state = !st ? 'Loading' : st.rate === 0 || st.state === 2 ? '❚❚  Paused' :
+            st.rate > 1000 ? '▶▶  x' + st.rate / 1000 :
+            st.rate < 0 ? '◀◀  x' + (-st.rate / 1000) : '▶';
+        if (p.osd !== lastOsd) { if (lastOsd !== null) { osdUntil = Math.max(osdUntil, now + 5000); } lastOsd = p.osd; }
+        var prog = p.live && p.now ? p.now : null;
+        var panel = $('infoPanel'), details = p.diagnostics || {};
+        var description = (prog && (prog.description || prog.desc) || p.description || '').trim();
+        if (description === (prog ? prog.title : p.title)) { description = ''; }
+        panel.style.display = p.info_mode === 2 || (p.info_mode === 1 && description) ? 'block' : 'none';
+        panel.textContent = p.info_mode === 2 ? 'Channel diagnostics\n' +
+            'Frequency: ' + (details.frequency || 'Unavailable') + '\nBandwidth: ' + (details.bandwidth || 'Unavailable') +
+            '\nSignal strength: ' + (details.strength || 'Unavailable') + '\nSignal quality: ' + (details.quality || 'Unavailable') +
+            '\nStreams: ' + (details.streams || 'Unavailable') : description;
+        setText('osdTitle', prog ? prog.title : (p.channel_name || p.title || ''));
+        renderChannel(p);
+        setIcon('osdIcon', p.live && p.icon || '', function (on) {
+            $('osdTitle').className = on ? 'icon' : ''; $('osdChan').className = on ? 'icon' : '';
+        });
+        setText('osdState', state);
+        if (p.live && st && st.buffering) { setText('osdState', 'Buffering'); }
+        else if (p.at_live) { setText('osdState', 'LIVE'); }
+        var pos = st ? st.pos / 1000 : 0, dur = p.duration || 0;
+        if (p.live && p.starting) {
+            // Live TV is filling its pause buffer before the picture starts.
+            osdUntil = Math.max(osdUntil, now + 3000);
+            setText('osdState', 'Please wait');
+            setText('osdTime', 'Starting live TV...'); setText('osdEnd', '');
+            $('osdBar').style.visibility = 'hidden';
+        } else if (p.live && st && typeof p.buffer === 'number' && p.buffer > 0) {
+            // Timeshifted live TV: the bar is the pause buffer (at most 4 h), its right end is live.
+            var buf = p.buffer, from = Math.min(p.buffer_from || 0, buf), span = Math.max(1, buf - from);
+            var at = Math.max(from, Math.min(pos, buf)), behind = buf - at;
+            setText('osdTime', p.at_live ? 'LIVE' : '-' + hms(behind) + '  behind live');
+            setText('osdEnd', hms(buf - from) + ' buffered');
+            $('osdBar').style.visibility = 'visible';
+            $('osdFill').style.width = Math.round(1152 * (at - from) / span) + 'px';
+            $('osdThumb').style.left = Math.round(1152 * (at - from) / span) + 'px';
+        } else if (p.live) {
+            if (p.mode === 'relay') { setText('osdState', 'LIVE'); }
+            if (prog && prog.stop > prog.start) {
+                // Direct live feed: the bar is how far the programme on now has got.
+                var f = Math.max(0, Math.min(1, (now / 1000 - prog.start) / (prog.stop - prog.start)));
+                setText('osdTime', 'LIVE   ' + prog.times);
+                setText('osdEnd', Math.max(0, Math.round((prog.stop - now / 1000) / 60)) + ' min left');
+                $('osdBar').style.visibility = 'visible';
+                $('osdFill').style.width = Math.round(1152 * f) + 'px';
+                $('osdThumb').style.left = Math.round(1152 * f) + 'px';
+            } else {
+                setText('osdTime', 'LIVE'); setText('osdEnd', '');
+                $('osdBar').style.visibility = 'hidden';
+            }
+        } else {
+            setText('osdTime', hms(pos));
+            setText('osdEnd', dur ? hms(dur) : '');
+            var frac = dur ? Math.min(1, pos / dur) : 0;
+            $('osdBar').style.visibility = dur && p.indexed ? 'visible' : 'hidden';
+            $('osdFill').style.width = Math.round(1152 * frac) + 'px';
+            $('osdThumb').style.left = Math.round(1152 * frac) + 'px';
+        }
+        $('osd').className = (trick || now < osdUntil || p.digits) ? 'show' : '';
+        renderExtras(p, st, pos, dur);
+        renderKeys(p);
+    }
+
+    // Channel line (number, name, recording mark) and what is on next, for live TV.
+    var lastOsd = null;
+    function renderChannel(p) {
+        var chan = $('osdChan'), next = $('osdNext');
+        while (chan.firstChild) { chan.removeChild(chan.firstChild); }
+        while (next.firstChild) { next.removeChild(next.firstChild); }
+        if (!p.live) { return; }
+        var b = document.createElement('b');
+        b.textContent = p.number || '';
+        chan.appendChild(b);
+        chan.appendChild(document.createTextNode(p.channel_name || (p.now ? p.title : '') || ''));
+        if (p.now && p.now.rec) {
+            var rec = document.createElement('i');
+            rec.textContent = '● RECORDING';
+            chan.appendChild(rec);
+        }
+        if (p.next) {
+            var label = document.createElement('b');
+            label.textContent = 'Next  ' + p.next.start_time;
+            next.appendChild(label);
+            next.appendChild(document.createTextNode(p.next.title));
+        }
+    }
+
+    // Typed channel number ("2_") or a short notice, top right.
+    function renderKeys(p) {
+        var box = $('keys');
+        if (p.digits) {
+            box.textContent = p.digits + (p.digits.length < 3 ? '_' : '');
+            box.className = 'show digits';
+        } else if (p.notice) {
+            box.textContent = p.notice;
+            box.className = 'show';
+        } else {
+            box.className = '';
+        }
+    }
+
+    // Paused scrub target (player-status SCRUB=, ms, -1 none) and the volume indicator.
+    var lastVtick = 0, volUntil = 0, volTimer = null, lastVolumeSource = '';
+    function renderExtras(p, st, pos, dur) {
+        var volume = p.volume || st;
+        var volumeSource = p.source + '/' + p.mode;
+        if (volumeSource !== lastVolumeSource) { lastVtick = 0; volUntil = 0; lastVolumeSource = volumeSource; }
+        var osd = $('osd');
+        if (!wasPlayback) { lastVtick = 0; volUntil = 0; }
+        var end = p.live ? (typeof p.buffer === 'number' ? p.buffer : 0) : (p.indexed ? dur : 0);
+        var from = p.live ? Math.max(0, Math.min(p.buffer_from || 0, end)) : 0;
+        var span = end - from;
+        if (st && typeof st.scrub === 'number' && st.scrub >= 0 && span > 0) {
+            var absolute = Math.max(from, Math.min(st.scrub / 1000, end));
+            var target = absolute - from, x = Math.round(1152 * target / span);
+            $('osdTarget').style.left = x + 'px';
+            $('osdScrub').style.left = 64 + Math.max(0, Math.min(1152 - 160, x - 80)) + 'px';
+            setText('osdScrub', (absolute >= pos ? '▶ ' : '◀ ') + hms(target));
+            setText('osdState', 'OK to play from here');
+            osd.className = 'show scrub';
+        }
+        if (volume && typeof volume.vtick === 'number' && volume.vtick > 0 && volume.vtick !== lastVtick && volume.vol >= 0) {
+            lastVtick = volume.vtick;
+            volUntil = Date.now() + 3000;
+            var bars = $('volBars');
+            if (!bars.firstChild) { for (var i = 0; i < 20; i++) { bars.appendChild(document.createElement('div')); } }
+            for (var j = 0; j < 20; j++) { bars.childNodes[j].className = j < volume.vol ? 'on' : ''; }
+            setText('volLabel', volume.mute ? 'Muted' : 'Volume');
+            setText('volValue', volume.mute ? '' : String(volume.vol));
+            if (volTimer) { window.clearTimeout(volTimer); }
+            volTimer = window.setTimeout(function () { $('vol').className = ''; }, 3000);
+        }
+        $('vol').className = volume && volume.vol >= 0 && Date.now() < volUntil ? (volume.mute ? 'show muted' : 'show') : '';
+    }
+
+    // After a remote key during playback, retrieve the status again soon so the scrub target
+    // and volume show without waiting for the next once-a-second poll.
+    function refreshSoon() {
+        window.setTimeout(refresh, 150);
+        window.setTimeout(refresh, 450);
+    }
+
+    function refresh() {
+        if (busy) { return; }
+        request('GET', '/api/view', null, function (data) {
+            if (busy || themeChanged(data)) { return; }
+            if (!view || !data || data.revision !== view.revision || data.setup || view.setup || data.page === 'epg-settings' ||
+                data.page === 'updates' || data.page.indexOf('timeshift-') === 0 ||
+                !data.booting !== !view.booting) { render(data); }
+            else if (data.playback && !data.overlay) { view = data; renderOsd(data); }
+            else if (data.playback) {
+                view = data; setText('clock', data.clock);
+                var p = data.playing || {};
+                renderExtras(p, p.player, p.player ? p.player.pos / 1000 : 0, p.duration || 0);
+            }
+            else { setText('clock', data.clock); }
+            wasPlayback = !!(data && data.playback);
+        });
+    }
+
+    function send(command) {
+        if (busy || !view || (view.playback && !view.overlay)) { return; }
+        busy = true;
+        request('POST', '/api/command', { revision: view.revision, command: command }, function (data) {
+            busy = false;
+            render(data);
+        });
+    }
+
+
+    $('setupButton').addEventListener('click', function () { send('OK'); });
+
+    function onKey(event) {
+        var code = event.keyCode || event.which || 0;
+        var command = KEYS[code] || NAMES[event.key] || NAMES[event.keyIdentifier];
+        if (!event.remote) { request('POST', '/api/key', { code: code, key: event.key || event.keyIdentifier || '' }, null); }
+        var power = POWER_KEYS[code];
+        if (power && view && !event.repeat) {
+            event.preventDefault();
+            if (power === 'TOGGLE' || (power === 'ON') === !!view.standby) {
+                request('POST', '/api/power', { toggle: 1 }, function (data) { if (data) { render(data); } });
+            }
+            return;
+        }
+        if (view && view.standby) { event.preventDefault(); return; }   // asleep: only Power
+        if (view && view.booting && !bootSkipped && !view.playback) {
+            event.preventDefault(); bootSkipped = true; render(view); return;
+        }
+        if (MENU_KEYS[code] && view && !view.setup) {
+            event.preventDefault();
+            if (!event.repeat) {
+                request('POST', '/api/menu-key', { open: 1 }, function (data) { if (data) { render(data); } });
+            }
+            return;
+        }
+        var overlay = !!(view && view.playback && view.overlay);
+        if (TEXT_KEYS[code] && view && view.playback && !overlay) {
+            event.preventDefault();
+            if (!event.repeat) { request('POST', '/api/subtitle', { toggle: 1 }, function (data) { if (data) { render(data); } }); }
+            return;
+        }
+        if (RED_KEYS[code] && view && (!view.playback || overlay) &&
+                (view.page === 'recordings' || view.page === 'scheduled')) {
+            event.preventDefault();
+            if (!event.repeat && !busy) {
+                busy = true;
+                request('POST', '/api/delete-key', { revision: view.revision }, function (data) { busy = false; render(data); });
+            }
+            return;
+        }
+        // Number keys type into an address field (network settings).
+        if (view && view.page === 'net-edit' && (!view.playback || overlay) && code >= 48 && code <= 57) {
+            event.preventDefault();
+            send('D' + (code - 48));
+            return;
+        }
+        if (overlay && STOP_KEYS[code] && !event.repeat) {
+            event.preventDefault();          // Keep the live buffer and return to Main Menu.
+            request('POST', '/api/live-stop', { revision: view.revision }, null);
+            return;
+        }
+        if (GUIDE_KEYS[code] && view && !view.setup) {
+            event.preventDefault();
+            if (!event.repeat && !(window.Guide && window.Guide.visible())) {
+                request('POST', '/api/guide-key', { open: 1 }, function (data) { if (data) { render(data); } });
+            }
+            return;
+        }
+        var liveKey = LIVE_KEYS[code] || (code >= 48 && code <= 57 ? 'D' + (code - 48) : '');
+        if (liveKey === 'RECORD' && overlay && window.Guide && window.Guide.visible()) {
+            event.preventDefault();
+            if (!event.repeat && !busy) { window.Guide.key('RECORD'); }
+            return;
+        }
+        if (liveKey && view && view.playback) {
+            event.preventDefault();
+            if (!event.repeat || liveKey === 'CH_UP' || liveKey === 'CH_DOWN') {
+                request('POST', '/api/live-key', { key: liveKey }, function (data) {
+                    if (data && data.playback) { view = data; renderOsd(data); }
+                    else if (data) { render(data); }
+                });
+            }
+            return;
+        }
+        if (liveKey === 'RECORD' && window.Guide && window.Guide.visible()) {
+            event.preventDefault();
+            if (!event.repeat && !busy) { window.Guide.key('RECORD'); }
+            return;
+        }
+        // Watching the direct live feed: Pause, OK, Down or Left/Rewind pauses live TV.
+        if (view && view.playback && !overlay && view.playing && view.playing.live && view.playing.mode === 'relay' &&
+            LIVE_PAUSE_KEYS[code] && !event.repeat) {
+            request('POST', '/api/live-pause', { revision: view.revision, action: LIVE_PAUSE_KEYS[code] }, null);
+        }
+        if (view && view.playback && !overlay && view.playing && view.playing.live && view.playing.mode === 'frozen' &&
+            FROZEN_KEYS[code] && !event.repeat) {
+            request('POST', '/api/live-pause', { revision: view.revision, action: FROZEN_KEYS[code] }, null);
+        }
+        // Live tuner: Back/Stop opens Home while retaining the live buffer.
+        if (view && view.playback && !overlay && view.playing && view.playing.source === 'tuner' &&
+            (view.playing.mode === 'relay' || view.playing.mode === 'frozen') &&
+            (command === 'BACK' || code === 413) && !event.repeat) {
+            request('POST', '/api/live-stop', { revision: view.revision }, null);
+        }
+        if (view && view.playback && !overlay) {   // the player handles keys; just show the bar
+            osdUntil = Date.now() + 5000;
+            renderOsd(view);
+            refreshSoon();
+            event.preventDefault();
+            return;
+        }
+        // Stop Backspace/Back from navigating the browser away from the menu.
+        event.preventDefault();
+        if (command && window.Guide && window.Guide.visible()) {
+            if (busy || (event.repeat && (command === 'OK' || command === 'BACK'))) { return; }
+            window.Guide.key(command);
+            return;
+        }
+        if (command && !event.repeat) { send(command); }
+        else if (command === 'UP' || command === 'DOWN') { send(command); }
+    }
+    document.addEventListener('keydown', onKey, true);
+
+    // Web remote (phone or computer, port 80): the controller queues its buttons and this
+    // page handles each one exactly like the same key from the box's remote.
+    var REMOTE_CODES = { UP: 38, DOWN: 40, LEFT: 37, RIGHT: 39, OK: 1073741994, BACK: 213,
+                         MENU: 1073742338, GUIDE: 224, CH_UP: 1073741869, CH_DOWN: 1073741867,
+                         RECORD: 210, INFO: 209, RED: 403, STOP: 413, PAUSE: 19, PLAY: 415,
+                         TEXT: 230, POWER: 93 };
+    function remoteKey(name) {
+        if (view && view.playback && !view.overlay && view.playing && view.playing.source === 'mapped' &&
+            /^(UP|DOWN|LEFT|RIGHT|OK|BACK|STOP|PAUSE|PLAY)$/.test(name)) {
+            request('POST', '/api/player-key', { revision: view.revision, key: name }, null);
+            return;
+        }
+        var code = REMOTE_CODES[name] || (/^D[0-9]$/.test(name) ? 48 + Number(name.charAt(1)) : 0);
+        if (code) { onKey({ keyCode: code, which: code, key: '', repeat: false, remote: true, preventDefault: function () {} }); }
+    }
+    var remotePending = [];
+    function pollRemote() {
+        // Keep presses in order until the previous action has returned the new revision.
+        // A batch can otherwise lose keys at the busy guard, or send an old revision.
+        if (busy || requestCount) { window.setTimeout(pollRemote, 50); return; }
+        if (remotePending.length) {
+            remoteKey(remotePending.shift());
+            window.setTimeout(pollRemote, 0);
+            return;
+        }
+        var xhr = new XMLHttpRequest(), done = false;
+        function again(wait) { if (!done) { done = true; window.setTimeout(pollRemote, wait); } }
+        xhr.open('GET', '/api/remote', true);
+        xhr.timeout = 30000;
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== 4) { return; }
+            var keys = [];
+            if (xhr.status === 200) {
+                try { keys = JSON.parse(xhr.responseText).keys || []; } catch (e) { keys = []; }
+            }
+            remotePending = remotePending.concat(keys);
+            again(xhr.status === 200 ? 0 : 3000);
+        };
+        xhr.ontimeout = function () { again(0); };
+        xhr.onerror = function () { again(3000); };
+        xhr.send(null);
+    }
+    window.setTimeout(pollRemote, 500);
+
+    // Pairing code for the web interface, shown while a phone waits for it.
+    var pairTimer = null;
+    function renderPair(next) {
+        var box = $('pair');
+        if (pairTimer) { window.clearTimeout(pairTimer); pairTimer = null; }
+        if (next && next.pairing && next.pairing.code && !next.standby) {
+            setText('pairCode', next.pairing.code);
+            box.className = 'show';
+            pairTimer = window.setTimeout(function () { box.className = ''; }, next.pairing.seconds * 1000);
+        } else {
+            box.className = '';
+        }
+    }
+
+
+    if (window.Guide) {
+        window.Guide.init({
+            request: request,
+            back: function () { send('BACK'); },
+            record: function (channel, eventId, done) {
+                if (busy || !view || (view.playback && !view.overlay)) { return; }
+                request('POST', '/api/guide-record', { revision: view.revision, channel: channel, event: eventId }, done);
+            },
+            select: function (channel, eventId) {
+                if (busy || !view || (view.playback && !view.overlay)) { return; }
+                busy = true;
+                request('POST', '/api/guide', { revision: view.revision, channel: channel, event: eventId },
+                        function (data) { busy = false; render(data); });
+            }
+        });
+    }
+
+    // Keep background update progress/results visible without another key press.
+    window.setInterval(function () { if (view && (view.playback || view.page === 'updates')) { refresh(); } }, 1000);
+    window.setInterval(function () { if (!view || (!view.playback && view.page !== 'updates')) { refresh(); } }, 3000);
+    refresh();
+}());
+</script>
+</body>
+</html>

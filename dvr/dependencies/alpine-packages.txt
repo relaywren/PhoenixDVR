@@ -1,0 +1,8 @@
+# Alpine 3.24 packages installed on top of alpine-minirootfs-3.24.3-armv7 (the DVR's apk world,
+# plus the frontend dependencies added by install-boot-dependencies.sh). Dependencies resolve automatically.
+dropbear
+tvheadend
+python3
+tzdata
+ca-certificates-bundle
+ffmpeg
