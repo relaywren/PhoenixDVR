@@ -2,12 +2,14 @@
 """Persistent XMLTV feed selection and bounded imports through Tvheadend's socket."""
 import argparse
 import gzip
+import hashlib
 from html.parser import HTMLParser
 import io
 import json
 from pathlib import Path
 import re
 import socket
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -20,6 +22,7 @@ REGIONS = ('Adelaide', 'Brisbane', 'Canberra', 'Darwin', 'Hobart', 'Melbourne', 
 MODES = ('off', 'supplement', 'only')
 MODE_NAMES = {'off': 'Aerial EPG only', 'supplement': 'XMLTV + aerial fallback', 'only': 'XMLTV only'}
 MAX_XML = 32 * 1024 * 1024
+MAX_URL = 2048
 XMLTV_NET_REGIONS = (
     ('Adelaide', 'Adelaide'), ('Albany', 'Albany'), ('Albury / Wodonga', 'Albury_Wodonga'),
     ('Ballarat', 'Ballarat'), ('Bendigo', 'Bendigo'), ('Brisbane', 'Brisbane'),
@@ -128,16 +131,29 @@ def read(path, default):
 
 def write(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + '.new')
-    with temporary.open('w', encoding='utf-8', newline='\n') as stream:
-        stream.write(json.dumps(value, ensure_ascii=True) + '\n')
-    temporary.replace(path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', newline='\n', dir=path.parent,
+                                         prefix='.'+path.name+'.', suffix='.new', delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(json.dumps(value, ensure_ascii=True) + '\n')
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def url(value):
-    parsed = urllib.parse.urlsplit(value)
-    if (parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username
-            or parsed.password or parsed.fragment or any(ord(c) <= 32 for c in value)):
+    if not isinstance(value, str) or not value or len(value) > MAX_URL:
+        raise ValueError('Expected an HTTP or HTTPS XMLTV URL')
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        invalid = (parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username
+                   or parsed.password or parsed.fragment or parsed.port == 0
+                   or any(ord(c) <= 32 or ord(c) == 127 for c in value))
+    except ValueError:
+        invalid = True
+    if invalid:
         raise ValueError('Expected an HTTP or HTTPS XMLTV URL')
     return value
 
@@ -229,6 +245,8 @@ class Store:
         return value
 
     def save(self, value):
+        if value.get('url'):
+            url(value['url'])
         if value['mode'] != 'off' and not value.get('url'):
             raise ValueError('Select a feed first')
         write(self.base/'xmltv.json', value)
@@ -242,6 +260,23 @@ class Store:
 
     def status(self):
         return read(self.base/'xmltv-status.json', {})
+
+    def catalogue(self):
+        """Hide a previous feed's channels, while accepting older installed caches."""
+        cached = read(self.base/'xmltv-catalogue.json', {})
+        if not isinstance(cached, dict):
+            return {}
+        if cached.get('version') == 1 and isinstance(cached.get('channels'), dict):
+            key = hashlib.sha256(self.config()['url'].encode('utf-8')).hexdigest()
+            return cached['channels'] if cached.get('feed') == key else {}
+        return cached
+
+    def cache_catalogue(self, address, channels):
+        if self.config()['url'] != address:
+            return False
+        write(self.base/'xmltv-catalogue.json', {'version': 1,
+              'feed': hashlib.sha256(address.encode('utf-8')).hexdigest(), 'channels': channels})
+        return True
 
 
 class Importer:
@@ -333,6 +368,8 @@ class Importer:
             self.restore(state, channels=False)
         # Validate the complete response before changing the working EPG configuration.
         tree, catalogue = parse_feed(self.retrieve(config['url'], MAX_XML))
+        if self.store.config() != config:
+            return {'message': 'EPG settings changed; waiting to refresh the selected feed.', 'mapped': 0}
         external = next((m for m in modules if m.get('type') == 'External' and m.get('name') == 'XMLTV'), None)
         if not external:
             raise RuntimeError('External XMLTV grabber is unavailable')
@@ -350,7 +387,7 @@ class Importer:
         if not chosen or not has_programmes:
             self.restore(state)
             self.journal.unlink(missing_ok=True)
-            write(self.store.base/'xmltv-catalogue.json', catalogue)
+            self.store.cache_catalogue(config['url'], catalogue)
             raise ValueError('No matching channels. Open Channel mapping.')
         # Bootstrap source IDs with private labels to avoid automatic name matching.
         bootstrap = ET.Element('tv')
@@ -401,7 +438,7 @@ class Importer:
                 self.save_node(uuid=node['uuid'], enabled=False)
         else:
             self.restore(state, channels=False)
-        write(self.store.base/'xmltv-catalogue.json', catalogue)
+        self.store.cache_catalogue(config['url'], catalogue)
         return {'message': 'XMLTV refreshed: %d/%d channels mapped' % (len(chosen), len(details)),
                 'mapped': len(chosen), 'total_channels': len(details), 'channel_mappings': details,
                 'feed_channels': len(catalogue),

@@ -458,6 +458,9 @@ static void handle_request(int fd) {
     if(!strcmp(path,"/decode/on")){live_decode_request(fd,1);return;}
     if(!strcmp(path,"/decode/freeze")){live_freeze_request(fd,1);return;}
     if(!strcmp(path,"/decode/thaw")){live_freeze_request(fd,0);return;}
+    if(!strcmp(path,"/decode/volume/up")){live_volume_request(fd,1);return;}
+    if(!strcmp(path,"/decode/volume/down")){live_volume_request(fd,2);return;}
+    if(!strcmp(path,"/decode/volume/mute")){live_volume_request(fd,3);return;}
     unsigned f=0,sid=0,bw=7;int live=0,mode=MODE_SERVICE;
     if(!parse_target(path,&f,&sid,&bw,&live,&mode)){error_reply(fd,404,"Unknown endpoint or invalid frequency\n");close(fd);return;}
     pthread_mutex_lock(&mu);

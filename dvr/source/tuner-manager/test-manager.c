@@ -230,6 +230,49 @@ static void test_live_volume(void) {
     adec_get = NULL; adec_set = NULL;
     puts("PASS live volume: decoder matrices, mute, limits, handover, opt-out, failed saves");
 }
+static void *web_volume_worker(void *arg) {
+    for (int i=0;i<200;i++) {
+        int pending=atomic_load(&live_volume_command);
+        if (pending>=1 && pending<=3) break;
+        pause_ms(10);
+    }
+    assert(atomic_load(&live_volume_command)>=1 && atomic_load(&live_volume_command)<=3);
+    live_volume_poll(arg);
+    return NULL;
+}
+static void test_web_volume(void) {
+    unlink(PHOENIX_HDMI_AUDIO_FILE);
+    struct live_dec d={0};d.audio=(void *)1;d.astarted=1;d.volume=10;
+    d.audio_mode=NxClient_AudioOutputMode_ePcm;
+    adec_get=fake_audio_get;adec_set=fake_audio_set;volume_result=0;
+    atomic_store(&live_decoding,1);atomic_store(&live_want,1);
+    const char *paths[]={"/decode/volume/down","/decode/volume/mute","/decode/volume/up"};
+    for (unsigned i=0;i<3;i++) {
+        pthread_t worker_thread;assert(!pthread_create(&worker_thread,NULL,web_volume_worker,&d));
+        int fd=request_path(paths[i]);expect_http(fd,"{\"ok\":true}");close(fd);
+        assert(!pthread_join(worker_thread,NULL));
+        assert(d.volume==(i==2?10:9) && d.muted==(i==1));
+    }
+    unsigned before=live_volume_tick;volume_result=7;
+    pthread_t worker_thread;assert(!pthread_create(&worker_thread,NULL,web_volume_worker,&d));
+    int fd=request_path("/decode/volume/up");expect_http(fd,"{\"ok\":false}");close(fd);
+    assert(!pthread_join(worker_thread,NULL));
+    assert(d.volume==10 && !d.muted && live_volume_tick==before);
+    volume_result=0;atomic_store(&live_decoding,0);
+    fd=request_path("/decode/volume/mute");expect_http(fd,"{\"ok\":false}");close(fd);
+    assert(!atomic_load(&live_volume_command));
+    atomic_store(&live_decoding,1);atomic_store(&live_volume_command,-1);
+    fd=request_path("/decode/volume/up");expect_http(fd,"{\"ok\":false}");close(fd);
+    assert(atomic_load(&live_volume_command)==-1); /* A slow prior call is never overwritten. */
+    atomic_store(&live_volume_command,0);
+    fd=request_path("/decode/volume/up");expect_http(fd,"{\"ok\":false}");close(fd);
+    assert(!atomic_load(&live_volume_command)); /* Timed-out unclaimed work is cancelled. */
+    atomic_store(&live_decoding,0);
+    fd=request_path("/decode/volume/invalid");expect_http(fd,"404");close(fd);
+    adec_get=NULL;adec_set=NULL;
+    unlink(LIVE_VOLUME_FILE);unlink(LIVE_VOLUME_STATUS);
+    puts("PASS web live volume HTTP: worker-only SDK updates, logical keys, ordered mute/unmute, failure acknowledgement and stopped-session rejection");
+}
 static U video_settings[NEXUS_VideoDecoderSettings_SIZE / 4 + 8];
 static int video_set_result, video_sets;
 static U video_status_pts = 0x123456, video_status_type = NEXUS_PtsType_eCoded;
@@ -317,6 +360,7 @@ static void test_live_window_hold(void) {
 }
 int main(void) {
     test_live_volume();
+    test_web_volume();
     test_live_freeze();
     test_live_window_hold();
     /* PAT rewrite for one service keeps TSID and gets a valid CRC. */

@@ -37,8 +37,7 @@ class EPGSettings:
                 if c.get('enabled', True)]
             menu.message = 'Match channel numbers and names automatically, or select a feed channel.'
         elif menu.page == 'epg-source':
-            from xmltv import read
-            catalogue = read(self.store.base/'xmltv-catalogue.json', {})
+            catalogue = self.store.catalogue()
             menu.title = self.channel.get('name', 'CHANNEL')
             menu.items = [('Automatic channel number/name match', None), ('No XMLTV for this channel', '')]
             menu.items += [((' / '.join(names) or key) + ' (' + key + ')', key)

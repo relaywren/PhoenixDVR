@@ -1,8 +1,10 @@
 # Making a Phoenix menu theme
 
-A theme changes the colours, fonts and pictures of the TV menu. It does not change the
-layout. Start from `docs/themes/example/` (the "Forest" theme), or get a starter
-`theme.json` from the web page (Settings > TV themes > Starter theme.json).
+A theme changes the colours, fonts and pictures of the TV menu and web interface.
+It does not change the layout. Select it on the TV or in web Settings > TV and web
+themes: open web pages update within two seconds without losing their current
+page, guide position or entered values. Start from `docs/themes/example/` (the
+"Forest" theme), or download Starter theme.json from web Settings.
 
 ## What goes in a theme
 
@@ -12,6 +14,7 @@ A folder, uploaded as a `.zip` on the Phoenix web page (Settings > TV themes > C
 | --- | --- | --- |
 | `theme.json` | yes | Name, author, version, licence, description, colours, fonts |
 | `theme.css` | no | Extra CSS rules, loaded after the menu's own styles |
+| `web.css` | no | Extra CSS rules for the phone/computer web interface |
 | `preview.png` | no | A 1280x720 screenshot, shown in the web page's theme list |
 | `images/...` | no | Logo, background, or pictures that `theme.css` uses (.png, .jpg) |
 | `fonts/...` | no | Fonts named in `theme.json` (.ttf, .otf, .woff) |
@@ -44,6 +47,8 @@ mythcenter) cannot be used.
 ### Colour tokens
 
 Each token takes a colour like `#1a2b3c`. A token you leave out keeps its Molten colour.
+The web interface uses the same roles for its pages, guide, buttons and popups.
+Existing themes inherit this automatically, even without a web.css file.
 
 | Token | Molten | Used for |
 | --- | --- | --- |
@@ -122,9 +127,34 @@ cells), `#osd` and `#osdFill` (playback bar), `body.overlay` (menu over live TV)
 
 ## Testing a theme
 
-Upload it, then choose Use on TV. The TV changes within a few seconds. If the TV becomes
+Upload it, then choose Use theme. Both the TV and web page change within a few seconds. If the TV becomes
 hard to read, choose Molten on the web page, or go to Settings > Themes on the TV. A
 theme that cannot be read falls back to Molten by itself.
+
+## Web companion styles
+
+The web interface inherits colour tokens, custom fonts, logo and background_image.
+Its default fonts are the device's system fonts; TV-only Texta fonts are not copied
+into a theme or downloaded to the browser. Background/font/logo URLs change with
+the theme revision so replacing an active upload refreshes those assets too.
+
+Keep TV layout rules in theme.css and web layout rules in optional web.css. The
+files are independent: TV selectors such as #list or #meta do not style the web
+interface. web.css follows the same size, UTF-8 and local-image/font URL rules as
+theme.css, including refusal of external links, imports and script content. Web
+browsers can use CSS variables such as var(--phoenix-panel),
+var(--phoenix-focus-mid) and var(--phoenix-font-regular). Token names replace
+underscores with dashes after the --phoenix- prefix.
+
+Useful web selectors are header, nav, .card, .btn.hot, .pad .ok, .epg-event,
+.epg-event.current, .epg-event:focus-visible and .sheet-box. The built-in MythCenter
+pack includes a web.css companion for its blue backdrop and green glass controls.
+Sapphire and High Contrast include corresponding web logo/contrast rules.
+
+Switch themes while a guide, programme popup or form is open. The appearance and
+current-theme indicators should change without closing the page or clearing input.
+Also test replacing the active upload, deleting it (which returns to Molten), and
+switching back from a theme with custom fonts/backgrounds to one without them.
 
 ## MythTV themes
 

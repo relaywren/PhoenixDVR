@@ -125,6 +125,59 @@ class SystemPayloadTests(unittest.TestCase):
                 self.assertEqual(result['rootfs/'+name], data)
                 self.assertEqual(manifest['files']['rootfs/'+name]['sha256'], hashlib.sha256(data).hexdigest())
 
+    AIRPLAY = {'usr/local/sbin/phoenix-airplay': b'daemon', 'usr/local/sbin/phoenix-mirror': b'mirror',
+               'usr/local/sbin/phoenix-airplay-source.tar.gz': b'source'}
+
+    def test_airplay_is_all_or_nothing_and_executable_after_update(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); package, files = self.fixture(root, dict(self.AIRPLAY))
+            prepare.copy_system_payload(package, root/'candidate')
+            self.assertEqual((root/'candidate/usr/local/sbin/phoenix-mirror').read_bytes(), b'mirror')
+            apps = root/'apps.tar.gz'
+            archive(apps, {'data/native-frontend/version.txt': b'test\n', 'data/native-frontend/frontend.py': b'code'})
+            runtime = root/'runtime.tar.gz'
+            archive(runtime, {'runtime/payload/apps.tar.gz': apps.read_bytes(),
+                              'runtime/MANIFEST.json': (package/'MANIFEST.json').read_bytes(),
+                              'runtime/payload/system.tar.gz': (package/'payload/system.tar.gz').read_bytes()})
+            signer.build(runtime, None, root/'update.tar.gz')
+            manifest, _ = signer.updater.package(root/'update.tar.gz', allow_unsigned=True)
+            modes = {name: row['mode'] for name, row in manifest['files'].items() if 'airplay' in name or 'mirror' in name}
+            self.assertEqual(modes, {'rootfs/usr/local/sbin/phoenix-airplay': 0o755, 'rootfs/usr/local/sbin/phoenix-mirror': 0o755,
+                                     'rootfs/usr/local/sbin/phoenix-airplay-source.tar.gz': 0o644})
+        for missing in self.AIRPLAY:
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                package, _ = self.fixture(root, {k: v for k, v in self.AIRPLAY.items() if k != missing})
+                with self.assertRaisesRegex(ValueError, 'Invalid system'):
+                    prepare.copy_system_payload(package, root/'candidate')
+
+    def test_airplay_bundle_requires_a_matching_build_lock_and_ships_source(self):
+        system = load('system_packager', ROOT/'tools/package-system.py')
+        record = load('airplay_record', ROOT/'tools/record-airplay-build.py')
+        with tempfile.TemporaryDirectory() as directory:
+            dist = Path(directory)
+            (dist/'phoenix-airplay').write_bytes(b'daemon'); (dist/'phoenix-mirror').write_bytes(b'mirror')
+            (dist/'verification.json').write_text(json.dumps([{'file': 'phoenix-mirror', 'release_metadata_verified': True,
+                                                              'sha256': hashlib.sha256(b'mirror').hexdigest()}]))
+            record.record(dist, dist/'airplay-source-lock.json')
+            files = system.airplay_files(dist)
+            self.assertEqual(files['phoenix-airplay'], b'daemon')
+            with tarfile.open(fileobj=io.BytesIO(files['phoenix-airplay-source.tar.gz'])) as source:
+                names = source.getnames()
+            self.assertIn('phoenix-airplay-source/airplay/daemon/phoenix-airplay.c', names)
+            self.assertIn('phoenix-airplay-source/airplay/daemon/uxplay-lib/LICENSE-UxPlay-GPL-3.0', names)
+            self.assertIn('phoenix-airplay-source/LICENSE', names)
+            self.assertFalse(any('__pycache__' in n for n in names))
+            (dist/'phoenix-airplay').write_bytes(b'other')
+            with self.assertRaisesRegex(ValueError, 'receipt'):
+                system.airplay_files(dist)
+            (dist/'phoenix-airplay').write_bytes(b'daemon')
+            lock = json.loads((dist/'airplay-source-lock.json').read_text())
+            lock['inputs']['airplay/build.sh'] = '0' * 64
+            (dist/'airplay-source-lock.json').write_text(json.dumps(lock))
+            with self.assertRaisesRegex(ValueError, 'source differs'):
+                system.airplay_files(dist)
+
 
 if __name__ == '__main__':
     unittest.main()

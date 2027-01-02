@@ -21,6 +21,7 @@ UPSTREAM_OS_SHA256='9a69cf0b507d766f5bc4403c91ae7f77f4f49bdb1762022c3d650a8234bf
 UPSTREAM_TOOLS_SHA256='84944e763d10da765d3e6f813b850ac51ae71e5263e3b0c4af1ff0c4ea3242bd'
 UPSTREAM_APK_SHA256={'34c13df2f4ca13280eb6e4c7fd87c5699cc39e9a4ac0b266e7781e48c275e495'}
 UPSTREAM_SOURCE_NAMES={
+ 'airplay/daemon/uxplay-lib/llhttp/llhttp.h':'044bf4adf449d2565cd25c845dee1fc23706b97b52113bc73f667b05e2bdfdfa',
  '0001-dvr-fix-use-after-free-when-purging-obsolete-autorec.patch':'f143d7bb841730293a5abe38f53cfff8ecaebda99411431003c4027c8c10c6d2',
  '0003-dvr-fix-use-after-free-in-dvr_event_updated.patch':'e05561f3105cdf01501878639738f79579ae275fc0ce9a09f52500c048e0c9c4',
  'usr/bin/tvhmeta':'2b6c0a032363d1c6657376708e4bdb4eb766860ff4b53cf5f5338314df891884',
@@ -33,6 +34,17 @@ UPSTREAM_SOURCE_NAMES={
 TVH_REVIEWED_TEXT={'32a6ad40b0c7209dba26cb94506c1926c96fa62ad609211b9d5eb6682c28ae24',
                    'a7c4b40cefd11f6281b70e8f0ccd1e3e650d1740d27a6a5dc3c002438f84146f',
                    '665f38cb1b538cff166568d5950684042dfe460f5023300599ab976e87772052'}
+# Exact OpenSSL 3.5.4 diagnostics in the reviewed static AirPlay daemon. Each
+# literal was matched to the pinned upstream archive; the build74 receipt records
+# its source file hash. This permits only these complete NUL-terminated strings
+# in this exact output. All remaining text and binary metadata are still checked.
+AIRPLAY_REVIEWED_TEXT={
+ 'f63e8767a65c94bf94775aeca7e9dd07992a027a27ee5284b332b1587cfa68e9':tuple(bytes.fromhex(value) for value in (
+  '6665746368206661696c6564',
+  '63616e6e6f7420666574636820626c616b6532626d6163',
+  '63616e6e6f7420666574636820626c616b653262353132',
+  '756e61626c6520746f2066657463682064726267')),
+}
 # Runtime examples in upstream documentation, encoded to keep source privacy
 # auditing independent. These are neither build paths nor owner home folders.
 TVH_PATH_EXAMPLES=(bytes.fromhex('2f686f6d652f757365722f566964656f732f4e6577732e6d6b76'),
@@ -41,6 +53,17 @@ UPSTREAM_SOURCE_ARCHIVE='f3c311c2bed4de5b0312286f5b1a0307edf502fa0ed360855eedb04
 def naming_match(data):
  variants=(data,data.decode('utf-16-le',errors='ignore').encode('utf-8'),data[1:].decode('utf-16-le',errors='ignore').encode('utf-8'))
  return any(NAMING_PATTERN.search(v) for v in variants)
+
+def reviewed_airplay_text(data,name):
+ if not name.replace(chr(92),'/').endswith('/phoenix-airplay'):return False
+ literals=AIRPLAY_REVIEWED_TEXT.get(hashlib.sha256(data).hexdigest())
+ if not literals:return False
+ remaining=data
+ for literal in literals:
+  complete=literal+b'\0'
+  if complete not in remaining:return False
+  remaining=remaining.replace(complete,b'\0'*len(complete))
+ return not naming_match(remaining)
 
 def inspect_binary(data,name):
  problems=[]
@@ -92,7 +115,7 @@ def verify(paths,baseline_exceptions=()):
   is_archive=data.startswith(b'PK\x03\x04') or name.lower().endswith(('.tar.gz','.tgz','.tar','.apk'))
   if not is_archive and (naming_match(data) or NAMING_PATTERN.search(name.encode('utf-8'))):
    entry={'file':name,'problem':'Prohibited product/model name'}
-   reviewed_text=name.replace(chr(92),'/').endswith('/usr/bin/tvheadend') and hashlib.sha256(data).hexdigest() in TVH_REVIEWED_TEXT
+   reviewed_text=(name.replace(chr(92),'/').endswith('/usr/bin/tvheadend') and hashlib.sha256(data).hexdigest() in TVH_REVIEWED_TEXT) or reviewed_airplay_text(data,name)
    (upstream_names if upstream or reviewed_text else errors).append(entry)
   if name.lower().endswith(DEBUG_SUFFIXES) or '.dsym/' in name.lower():errors.append({'file':name,'problem':'Debug companion file'})
   if data.startswith((b'MZ',b'\x7fELF')):

@@ -78,6 +78,7 @@ class SourceExportTests(unittest.TestCase):
                     if p.is_file() and '__pycache__' not in p.parts}
         self.assertEqual(names, expected)
         self.assertIn('build/tvheadend/APKBUILD', names)
+        self.assertIn('docs/WEB-SETTINGS.md', files)
 
     def test_only_unchanged_upstream_patches_skip_the_naming_check(self):
         files = {name: data for name, data in self.export.entries(ROOT).items() if name.startswith('build/tvheadend/')}

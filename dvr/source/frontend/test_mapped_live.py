@@ -88,7 +88,7 @@ class ManagedLive(unittest.TestCase):
         def launch(*args):seen.append((args,dict(hf.PLAYER_EXTRA_ENV)));return process
         runner=self.runner(launch);saved=buffer.plan(target_ms=20000)
         before=dict(hf.PLAYER_EXTRA_ENV)
-        with patch.object(hf,'ROOT',self.root/'chroot'),patch.object(hf.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='mapped-stream-v4 live-menu-focus-v1')):
+        with patch.object(hf,'ROOT',self.root/'chroot'),patch.object(hf.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='mapped-stream-v4 live-menu-focus-v1 web-remote-v1')):
             player=runner._buffer_player(5000,saved.target_pts,True,[])
             self.assertIs(player,process)
             self.assertTrue(seen[0][0][0].startswith('http://127.0.0.1:'))
@@ -106,7 +106,7 @@ class ManagedLive(unittest.TestCase):
         self.capture();seen=[]
         process=SimpleNamespace(returncode=None,poll=lambda:None)
         runner=self.runner(lambda *args:(seen.append(dict(hf.PLAYER_EXTRA_ENV)) or process))
-        with patch.object(hf,'ROOT',self.root/'chroot'),patch.object(hf.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='mapped-stream-v4 live-menu-focus-v1')):
+        with patch.object(hf,'ROOT',self.root/'chroot'),patch.object(hf.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='mapped-stream-v4 live-menu-focus-v1 web-remote-v1')):
             player=runner._buffer_player(60000,0,False,[],('rewind','rewind'))
             self.assertEqual(seen[0]['PLAYER_INITIAL_RATE'],'-5000')
             self.assertNotIn('PLAYER_PAUSE_AFTER_START',seen[0])
@@ -114,7 +114,7 @@ class ManagedLive(unittest.TestCase):
 
     def test_failed_handover_cleans_helpers_without_stopping_capture(self):
         self.capture();runner=self.runner(Mock(side_effect=OSError('launcher failed')))
-        with patch.object(hf,'ROOT',self.root/'chroot'),patch.object(hf.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='mapped-stream-v4 live-menu-focus-v1')):
+        with patch.object(hf,'ROOT',self.root/'chroot'),patch.object(hf.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='mapped-stream-v4 live-menu-focus-v1 web-remote-v1')):
             player=runner._buffer_player(20000,0,False,[])
         self.assertEqual(player.returncode,1)
         self.assertEqual(list((self.root/'chroot/tmp').iterdir()),[])
@@ -132,12 +132,18 @@ class ManagedLive(unittest.TestCase):
             self.assertEqual(runner._buffer_player(20000,None,False,[]).returncode,1)
         launch.assert_not_called()
 
+    def test_player_without_web_transport_support_is_refused(self):
+        self.capture();launch=Mock();runner=self.runner(launch)
+        with patch.object(hf,'ROOT',self.root/'chroot'),patch.object(hf.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='mapped-stream-v4 live-menu-focus-v1')):
+            self.assertEqual(runner._buffer_player(20000,None,False,[]).returncode,1)
+        launch.assert_not_called()
+
     def test_menu_keeps_mapped_player_and_publishes_focus_without_retuning(self):
         self.capture();process=SimpleNamespace(returncode=None,poll=lambda:None)
         runner=self.runner(lambda *args:process);c=runner.c
         c.pending=(STREAM,False,None);c.playing={'live':True};c.live_mode='buffer';c.live_source='mapped'
         with patch.object(hf,'ROOT',self.root/'chroot'), \
-             patch.object(hf.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='mapped-stream-v4 live-menu-focus-v1')):
+             patch.object(hf.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='mapped-stream-v4 live-menu-focus-v1 web-remote-v1')):
             player=runner._buffer_player(20000,None,False,[])
             focus=c.player_focus;self.assertEqual(focus.path.read_text(),'0\n')
             for key in ('PAUSE','PLAY','LEFT'):
@@ -182,7 +188,7 @@ class ManagedLive(unittest.TestCase):
             self.assertEqual(runner._hold_live_picture()['pts'],123)
             self.assertEqual(runner._handoff_surface,0);decode.assert_not_called()
         with patch.object(hf,'ROOT',self.root/'chroot'), \
-             patch.object(hf.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='mapped-stream-v4 live-menu-focus-v1 shared-live-window-v1')):
+             patch.object(hf.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='mapped-stream-v4 live-menu-focus-v1 web-remote-v1 shared-live-window-v1')):
             player=runner._buffer_player(20000,None,False,[])
             self.assertEqual(seen[0]['PLAYER_SHARED_SURFACE_CLIENT'],'0')
             runner._stop_player(player)
@@ -201,7 +207,7 @@ class ManagedLive(unittest.TestCase):
         self.ts.mapped_buffer=buffer;seen=[]
         process=SimpleNamespace(returncode=None,poll=lambda:None)
         runner=self.runner(lambda *args:(seen.append(dict(hf.PLAYER_EXTRA_ENV)) or process))
-        with patch.object(hf,'ROOT',self.root/'chroot'),patch.object(hf.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='mapped-stream-v4 live-menu-focus-v1')):
+        with patch.object(hf,'ROOT',self.root/'chroot'),patch.object(hf.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='mapped-stream-v4 live-menu-focus-v1 web-remote-v1')):
             player=runner._buffer_player(5000,0,True,[])
             self.assertEqual(seen[0]['PLAYER_START_PTS'],'0')
             self.assertEqual(seen[0]['PLAYER_START_MS'],'1000')

@@ -98,6 +98,15 @@ def when(timestamp):
     return dt.datetime.fromtimestamp(int(timestamp), local_zone()).strftime('%a %d %H:%M')
 
 
+AIRPLAY_DELAY_MAX = 500   # ms, sound later (+) or earlier (-) than the picture
+AIRPLAY_DELAY_STEP = 20
+AIRPLAY_PICTURES = (('low', 'Low delay'), ('balanced', 'Balanced'), ('smooth', 'Smooth (weak Wi-Fi)'))
+
+
+def airplay_delay_text(ms):
+    return '0 ms' if not ms else ('+' if ms > 0 else '-') + str(abs(ms)) + ' ms ' + ('later' if ms > 0 else 'earlier')
+
+
 class ViewingSettings:
     """Small persistent viewing preference/session, outside the replaceable core."""
     def __init__(self, path=None):
@@ -136,6 +145,25 @@ class ViewingSettings:
     def buffer_gb(self):
         value = self.data.get('timeshift_gb')
         return value if type(value) is int and value > 0 else None
+
+    # AirPlay screen mirroring (Settings > AirPlay, and the web Settings page).
+    @property
+    def airplay_enabled(self):
+        return self.data.get('airplay_enabled') is True
+
+    @property
+    def airplay_pin(self):
+        return self.data.get('airplay_pin') is True
+
+    @property
+    def airplay_picture(self):
+        value = self.data.get('airplay_picture')
+        return value if value in ('low', 'balanced', 'smooth') else 'balanced'
+
+    @property
+    def airplay_audio_delay_ms(self):
+        value = self.data.get('airplay_audio_delay_ms')
+        return value if type(value) is int and -AIRPLAY_DELAY_MAX <= value <= AIRPLAY_DELAY_MAX else 0
 
     def max_buffer_gb(self):
         # Use currently available space, never the filesystem's total capacity.
@@ -530,6 +558,14 @@ class Menu:
         self.scan_channels = lambda: None
         self.channel_changed = lambda uuid, enabled: None
         self.configure_volume = lambda action: None
+        self.airplay_changed = lambda: None       # the HTML controller applies AirPlay settings
+        self.airplay_status = lambda: ('missing', '')
+        self.airplay_code = lambda: ''   # pairing code a phone is waiting for, if any
+        self.airplay_paired = lambda: 0    # phones that typed a code
+        self.airplay_forget = lambda: 0    # forgets them; returns how many
+        self.airplay_notice = ''           # shown on the AirPlay page until the selection moves
+        self.airplay_name = lambda: ''
+        self.airplay_draft = 0
         self.epg_settings = EPGSettings()
         self.wifi_settings = WifiSettings()
         self.network_settings = NetworkSettings()
@@ -554,7 +590,8 @@ class Menu:
                           ('Channel Configuration', 'channel-config'),
                           ('Check for Updates', 'updates'),
                           ('Live TV', 'timeshift-options'), ('Remote Control', 'remote-control'),
-                          ('Scheduled Recording Options', 'recording-options'), ('HDMI Audio', 'hdmi-audio')]
+                          ('Scheduled Recording Options', 'recording-options'), ('HDMI Audio', 'hdmi-audio'),
+                          ('AirPlay', 'airplay')]
             if self.themes is not None:
                 self.items.append(('Themes', 'themes'))
         elif self.page == 'themes':
@@ -588,6 +625,55 @@ class Menu:
         elif self.page == 'volume-result':
             self.title = 'VOLUME BUTTON TEST'
             self.items = [('Save', 'save'), ('Retry', 'begin'), ('Cancel', 'cancel')]
+        elif self.page == 'airplay':
+            self.title = 'AIRPLAY'
+            v = self.viewing
+            picture = dict(AIRPLAY_PICTURES)[v.airplay_picture]
+            self.items = [(('\u2713 ' if v.airplay_enabled else '\u2610 ') + 'AirPlay screen mirroring', 'airplay-on'),
+                          (('\u2713 ' if v.airplay_pin else '\u2610 ') + 'Ask for a code shown on the TV', 'airplay-pin'),
+                          ('Picture: ' + picture, 'airplay-picture'),
+                          ('Sound delay: ' + airplay_delay_text(v.airplay_audio_delay_ms), 'airplay-delay')]
+            paired = self.airplay_paired()
+            if paired:
+                self.items.append(('Forget paired phones (' + str(paired) + ')', 'airplay-forget'))
+            self.items.append(('Back', 'back'))
+            state, device = self.airplay_status()
+            name = self.airplay_name()
+            self.message = {
+                'off': 'Off. Switch on to mirror an iPhone, iPad or Mac to the TV.',
+                'missing': 'AirPlay is not installed on this box.',
+                'starting': 'Starting...',
+                'failed': 'AirPlay could not start' + (': ' + device if device else '') + '. It will try again.',
+                'ready': 'Ready: choose "' + name + '" in Screen Mirroring on your iPhone or iPad.',
+                'mirroring': 'Mirroring from ' + device + '.'}.get(state, '')
+            code = self.airplay_code()
+            if code:
+                self.message = 'Type ' + code + ' on the phone to let it mirror.'
+            item = self.items[min(self.selection, len(self.items) - 1)][1]
+            self.selection = min(self.selection, len(self.items) - 1)
+            if code:
+                pass   # the code matters more than the row hint
+            elif self.airplay_notice:
+                self.message = self.airplay_notice
+            elif item == 'airplay-picture':
+                self.message = 'OK changes it. Low delay suits good Wi-Fi; Smooth hides stutter on weak Wi-Fi.'
+            elif item == 'airplay-delay':
+                self.message = 'If lips and sound do not match, move the sound later (+) or earlier (-).'
+            elif item == 'airplay-pin':
+                self.message = 'A new phone must type the code the TV shows before it can mirror.'
+            elif item == 'airplay-forget':
+                self.message = 'Phones that typed a code. Forgotten phones are asked for a new code.'
+        elif self.page == 'airplay-forget':
+            self.title = 'FORGET PAIRED PHONES'
+            paired = self.airplay_paired()
+            self.items = [('Forget ' + str(paired) + ' paired phone' + ('' if paired == 1 else 's'), 'forget'),
+                          ('Cancel', 'back')]
+            self.message = 'Each forgotten phone must type a new code shown on the TV next time.'
+        elif self.page == 'airplay-delay':
+            self.title = 'AIRPLAY SOUND DELAY'
+            self.airplay_draft = max(-AIRPLAY_DELAY_MAX, min(AIRPLAY_DELAY_MAX, self.airplay_draft))
+            self.items = [('Save sound delay: ' + airplay_delay_text(self.airplay_draft), 'save')]
+            self.message = f'Up/Down: change by {AIRPLAY_DELAY_STEP} ms. OK: save. Back: cancel.'
         elif self.page == 'hdmi-audio':
             self.title = 'HDMI AUDIO'
             self.items = [('PCM' + (' [selected]' if self.viewing.hdmi_audio == 'pcm' else ''), 'pcm'),
@@ -736,6 +822,56 @@ class Menu:
                 self.viewing.save(hdmi_audio=self.items[self.selection][1])
                 self.refresh()
                 return
+        if self.page == 'airplay-delay':
+            if cmd in ('UP', 'DOWN', 'LEFT', 'RIGHT'):
+                self.airplay_draft += AIRPLAY_DELAY_STEP if cmd in ('UP', 'RIGHT') else -AIRPLAY_DELAY_STEP
+                self.refresh()
+                return
+            if cmd == 'OK':
+                self.viewing.save(airplay_audio_delay_ms=max(-AIRPLAY_DELAY_MAX, min(AIRPLAY_DELAY_MAX, self.airplay_draft)))
+                self.airplay_changed()
+                self.back()
+                self.refresh()
+                return
+        if self.page == 'airplay-forget' and cmd == 'OK' and self.items:
+            if self.items[self.selection][1] == 'forget':
+                count = self.airplay_forget()
+                self.back()
+                self.airplay_notice = 'Forgot ' + str(count) + ' phone' + ('' if count == 1 else 's') + \
+                                      '. They will be asked for a new code.'
+                self.refresh()
+            else:
+                self.back()
+            return
+        if self.page == 'airplay' and cmd in ('UP', 'DOWN', 'LEFT', 'RIGHT') and self.items:
+            self.selection = max(0, min(len(self.items) - 1, self.selection + (-1 if cmd in ('UP', 'LEFT') else 1)))
+            self.airplay_notice = ''
+            self.refresh()   # the hint below follows the selected row
+            return
+        if self.page == 'airplay' and cmd == 'OK' and self.items:
+            item = self.items[self.selection][1]
+            v = self.viewing
+            self.airplay_notice = ''
+            if item == 'back':
+                self.back()
+                return
+            if item == 'airplay-on':
+                v.save(airplay_enabled=not v.airplay_enabled)
+            elif item == 'airplay-pin':
+                v.save(airplay_pin=not v.airplay_pin)
+            elif item == 'airplay-picture':
+                order = [k for k, _ in AIRPLAY_PICTURES]
+                v.save(airplay_picture=order[(order.index(v.airplay_picture) + 1) % len(order)])
+            elif item == 'airplay-delay':
+                self.airplay_draft = v.airplay_audio_delay_ms
+                self.enter('airplay-delay')
+                return
+            elif item == 'airplay-forget':
+                self.enter('airplay-forget')
+                return
+            self.airplay_changed()
+            self.refresh()
+            return
         if self.page == 'themes' and cmd in ('UP', 'DOWN', 'LEFT', 'RIGHT', 'OK') and self.items:
             if cmd == 'OK':
                 self.themes.select(self.items[self.selection][1])

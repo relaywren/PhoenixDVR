@@ -550,6 +550,7 @@ static int volume_apply(void)
 static void volume_change(int dir)
 {
     if (audio_mode != NxClient_AudioOutputMode_ePcm) return;
+    int before = vol_level, was_muted = vol_muted;
     if (dir == 0) vol_muted = !vol_muted;
     else {
         vol_muted = 0;
@@ -558,6 +559,11 @@ static void volume_change(int dir)
         if (vol_level > 20) vol_level = 20;
     }
     int rc = volume_apply();
+    if (rc) {
+        vol_level = before; vol_muted = was_muted;
+        fprintf(stderr, "PLAYER_VOLUME_FAILED RC=%d\n", rc);
+        return;
+    }
     FILE *f = fopen("/tmp/player-volume", "w");
     if (f) { fprintf(f, "%d %d\n", vol_level, vol_muted); fclose(f); }
     vol_tick++;
@@ -1077,7 +1083,16 @@ static void poll_remote_keys(void)
         else if (!strcmp(line,"OK\n")) key=K_OK;
         else if (!strcmp(line,"BACK\n")) key=K_BACK;
         else if (!strcmp(line,"STOP\n")) key=K_STOP;
-        else if (!strcmp(line,"PAUSE\n") || !strcmp(line,"PLAY\n")) key=K_PLAY;
+        else if (!strcmp(line,"PAUSE\n") || !strcmp(line,"PLAY\n") || !strcmp(line,"PLAY_PAUSE\n")) key=K_PLAY;
+        else if (!strcmp(line,"REWIND\n")) key=K_RW;
+        else if (!strcmp(line,"FAST_FORWARD\n")) key=K_FF;
+        else if (!strcmp(line,"SKIP_BACK\n")) key=K_LEFT;
+        else if (!strcmp(line,"SKIP_FORWARD\n")) key=K_RIGHT;
+        /* Logical web volume is independent of the learned physical IR codes and
+         * remains available over menus. volume_change enforces HDMI audio mode. */
+        else if (!strcmp(line,"VOL_UP\n")) volume_change(1);
+        else if (!strcmp(line,"VOL_DOWN\n")) volume_change(-1);
+        else if (!strcmp(line,"MUTE\n")) volume_change(0);
         if (key) handle_key_from(key,1);
     }
     fclose(f);
@@ -1684,7 +1699,7 @@ static unsigned audio_codec(const char *name)
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--features")) {
-        puts("PHOENIX_PLAYER_FEATURES mapped-stream-v4 live-menu-focus-v1 shared-live-window-v1");
+        puts("PHOENIX_PLAYER_FEATURES mapped-stream-v4 live-menu-focus-v1 shared-live-window-v1 web-remote-v1");
         return 0;
     }
     const char *target = NULL, *index = NULL;

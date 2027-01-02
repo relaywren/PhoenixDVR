@@ -76,7 +76,12 @@ def copy_system_payload(package, root):
         names = {m.name for m in members}
         expected = {'usr/local/sbin/'+name for name in allowed}
         theme_names = {name for name in names if re.fullmatch(r'usr/local/sbin/phoenix-theme-[a-z0-9][a-z0-9-]{0,31}\.zip', name)}
-        if (not expected <= names or names != expected | theme_names or len(members) != len(names)
+        # AirPlay (optional): both programs and the daemon's GPL source, or none of them.
+        airplay = {'usr/local/sbin/'+name for name in ('phoenix-airplay', 'phoenix-mirror', 'phoenix-airplay-source.tar.gz')}
+        airplay_names = airplay if airplay & names else set()
+        video = {'usr/local/sbin/'+name for name in ('phoenix-ffmpeg', 'phoenix-ffprobe', 'phoenix-browser-video-source.tar.gz')}
+        video_names = video if video & names else set()
+        if (not expected <= names or names != expected | theme_names | airplay_names | video_names or len(members) != len(names)
                 or any(not m.isfile() or m.size > 64*1024**2 for m in members)):
             raise ValueError('Invalid system package bundle')
         # Validate every optional theme before creating any candidate files.
@@ -91,7 +96,8 @@ def copy_system_payload(package, root):
             if target.is_symlink() or not target.resolve().is_relative_to(root.resolve()):
                 raise ValueError('Unsafe system asset destination')
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(archive.extractfile(member).read()); target.chmod(0o644)
+            target.write_bytes(archive.extractfile(member).read())
+            target.chmod(0o755 if member.name in video_names and not member.name.endswith('.gz') else 0o644)
 
 
 def fingerprint_files(manifest, root, ignore_mismatch=False, replacements=None):

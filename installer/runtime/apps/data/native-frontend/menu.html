@@ -140,10 +140,19 @@ body.playback #osd.show { opacity: 1; }
         background: #1d1310; border: 2px solid #f0a020; border-radius: 8px; text-align: center; }
 #pair.show { display: block; }
 html.standby #pair { display: none; }
-#pairHead { margin-top: 34px; font-size: 30px; line-height: 36px; color: #f6eee6; }
-#pairCode { margin-top: 26px; font-family: "Texta Bold", sans-serif; font-size: 84px; line-height: 92px;
+#pairHead, #airplayPinHead { margin-top: 34px; font-size: 30px; line-height: 36px; color: #f6eee6; }
+#pairCode, #airplayPinCode { margin-top: 26px; font-family: "Texta Bold", sans-serif; font-size: 84px; line-height: 92px;
             letter-spacing: 12px; color: #f5b42a; }
-#pairNote { margin-top: 22px; font-family: "Texta Light", sans-serif; font-size: 24px; line-height: 30px; color: #c7b6a8; }
+#pairNote, #airplayPinNote { margin-top: 22px; font-family: "Texta Light", sans-serif; font-size: 24px; line-height: 30px; color: #c7b6a8; }
+/* AirPlay mirroring: a short banner over the phone's picture, and the PIN box. */
+#mirror { display: none; position: absolute; left: 0; width: 1280px; top: 36px; text-align: center; z-index: 45; }
+#mirror.show { display: block; }
+#mirrorText { display: inline-block; padding: 10px 28px; background: rgba(18,11,8,0.82); border-radius: 10px;
+              font-size: 30px; line-height: 36px; color: #f5b42a; }
+#airplayPin { display: none; position: absolute; left: 400px; top: 220px; width: 480px; height: 280px; z-index: 51;
+              background: #1d1310; border: 2px solid #f0a020; border-radius: 8px; text-align: center; }
+#airplayPin.show { display: block; }
+html.standby #airplayPin { display: none; }
 #keys.digits { font-size: 48px; line-height: 56px; letter-spacing: 4px; }
 body.playback #keys.show { display: block; }
 /* Menu over live TV (Menu or Guide while watching): the menu is drawn slightly transparent
@@ -327,6 +336,9 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
   <div id="bootTrack"><div id="bootFill"></div></div></div>
 <div id="pair"><div id="pairHead">Pair a phone or computer</div><div id="pairCode"></div>
   <div id="pairNote">Type this code in the Phoenix web page</div></div>
+<div id="mirror"><div id="mirrorText"></div></div>
+<div id="airplayPin"><div id="airplayPinHead">AirPlay code</div><div id="airplayPinCode"></div>
+  <div id="airplayPinNote">Type this code on your iPhone or iPad</div></div>
 <div id="vol"><div id="volLabel">Volume</div><div id="volValue"></div><div id="volBars"></div></div>
 <script src="/guide.js"></script>
 <script>
@@ -540,6 +552,7 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
         if (themeChanged(next)) { return; }
         view = next;
         renderPair(view);
+        if (renderMirror(view)) { return; }
         renderArt(view);
         var tabs = $('scheduleTabs');
         tabs.style.display = view.page === 'scheduled' && !view.setup ? 'block' : 'none';
@@ -854,7 +867,8 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
             if (busy || themeChanged(data)) { return; }
             if (!view || !data || data.revision !== view.revision || data.setup || view.setup || data.page === 'epg-settings' ||
                 data.page === 'updates' || data.page.indexOf('timeshift-') === 0 ||
-                !data.booting !== !view.booting) { render(data); }
+                !data.booting !== !view.booting || (data.airplay_pin || '') !== (view.airplay_pin || '')) { render(data); }
+            else if (data.mirror) { view = data; }
             else if (data.playback && !data.overlay) { view = data; renderOsd(data); }
             else if (data.playback) {
                 view = data; setText('clock', data.clock);
@@ -891,6 +905,7 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
             return;
         }
         if (view && view.standby) { event.preventDefault(); return; }   // asleep: only Power
+        if (view && view.mirror) { event.preventDefault(); return; }    // AirPlay: phoenix-mirror has the keys
         if (view && view.booting && !bootSkipped && !view.playback) {
             event.preventDefault(); bootSkipped = true; render(view); return;
         }
@@ -1032,6 +1047,29 @@ body:not(.playback) #subtitleImage, body.overlay #subtitleImage { display:none !
         xhr.send(null);
     }
     window.setTimeout(pollRemote, 500);
+
+    // AirPlay mirroring: while a phone is shown the page stays transparent with a
+    // banner for a few seconds; the remote's Back/Stop go to phoenix-mirror, not the menu.
+    var mirrorShown = false, mirrorTimer = null;
+    function renderMirror(next) {
+        $('airplayPin').className = next.airplay_pin && !next.standby ? 'show' : '';
+        setText('airplayPinCode', next.airplay_pin || '');
+        if (!next.mirror) {
+            if (mirrorShown) { mirrorShown = false; $('mirror').className = ''; }
+            return false;
+        }
+        document.body.className = 'playback mirror';
+        document.documentElement.className = 'playback';
+        if (window.Guide) { window.Guide.hide(); }
+        if (!mirrorShown) {
+            mirrorShown = true;
+            setText('mirrorText', 'Mirroring from ' + next.mirror);
+            $('mirror').className = 'show';
+            if (mirrorTimer) { window.clearTimeout(mirrorTimer); }
+            mirrorTimer = window.setTimeout(function () { $('mirror').className = ''; }, 6000);
+        }
+        return true;
+    }
 
     // Pairing code for the web interface, shown while a phone waits for it.
     var pairTimer = null;

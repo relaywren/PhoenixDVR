@@ -307,6 +307,37 @@ int main(void)
     puts("PASS paused scrub: move, cancel with Back, commit with OK; Back stops");
 
     stopping = 0;
+    /* The same web command file drives completed/growing local recordings. */
+    remote_keys_file = "test-recording-remote.keys"; remote_keys_offset = 0;
+    play_normal(); fake_pos = 600000;
+    FILE *recording_remote = fopen(remote_keys_file,"w"); assert(recording_remote);
+    fputs("PLAY_PAUSE\n",recording_remote); fclose(recording_remote);
+    poll_remote_keys(); assert(fake_state == NEXUS_PlaybackState_ePaused);
+    recording_remote = fopen(remote_keys_file,"a"); assert(recording_remote);
+    fputs("PLAY_PAUSE\nREWIND\nREWIND\n",recording_remote); fclose(recording_remote);
+    poll_remote_keys(); assert(fake_rate == -5000 && fake_state == NEXUS_PlaybackState_eTrickMode);
+    recording_remote = fopen(remote_keys_file,"a"); assert(recording_remote);
+    fputs("PLAY_PAUSE\nFAST_FORWARD\nFAST_FORWARD\n",recording_remote); fclose(recording_remote);
+    poll_remote_keys(); assert(fake_rate == 5000);
+    recording_remote = fopen(remote_keys_file,"a"); assert(recording_remote);
+    fputs("PLAY_PAUSE\nSKIP_BACK\nSKIP_FORWARD\n",recording_remote); fclose(recording_remote);
+    poll_remote_keys(); assert(fake_rate == 1000 && last_seek == 600000);
+    recording_remote = fopen(remote_keys_file,"a"); assert(recording_remote);
+    fputs("PLAY_PAUSE\nSKIP_BACK\n",recording_remote); fclose(recording_remote);
+    poll_remote_keys(); assert(scrub_active && scrub_target == 570000);
+    recording_remote = fopen(remote_keys_file,"a"); assert(recording_remote);
+    fputs("PLAY_PAUSE\n",recording_remote); fclose(recording_remote);
+    poll_remote_keys(); assert(!scrub_active && last_seek == 570000 && fake_state == NEXUS_PlaybackState_ePlaying);
+    menu_mode = 1;
+    recording_remote = fopen(remote_keys_file,"a"); assert(recording_remote);
+    fputs("REWIND\n",recording_remote); fclose(recording_remote);
+    poll_remote_keys(); assert(fake_rate == 1000);
+    menu_mode = 0;
+    recording_remote = fopen(remote_keys_file,"a"); assert(recording_remote);
+    fputs("STOP\nPLAY_PAUSE\n",recording_remote); fclose(recording_remote);
+    poll_remote_keys(); assert(stopping);
+    unlink(remote_keys_file); remote_keys_file = NULL; remote_keys_offset = 0; stopping = 0;
+    puts("PASS recording web commands: play/pause, FF/RW, skips, paused scrub, menu guard and Stop priority");
     /* Live buffer: targets stay 3 s inside the buffered range, so the seek is not refused. */
     timeshift = 1; fake_first = 20000; fake_last = 100000; fake_pos = 90000;
     handle_key(K_DOWN); handle_key(K_RIGHT); assert(scrub_target == 97000);
@@ -737,6 +768,29 @@ int main(void)
     menu_mode=0;menu_seen=1;menu_seen_at=now_ms();
     remote=fopen(remote_keys_file,"a");assert(remote);fputs("PLAY\nSTOP\nPLAY\n",remote);fclose(remote);
     poll_remote_keys();assert(!http_paused && stopping);   /* Ordered commands; Stop wins. */
+    stopping=0;http_pending=0;http_scan_rate=1000;
+    remote=fopen(remote_keys_file,"a");assert(remote);fputs("REWIND\nREWIND\n",remote);fclose(remote);
+    poll_remote_keys();assert(http_scan_rate==-5000);
+    remote=fopen(remote_keys_file,"a");assert(remote);fputs("PLAY_PAUSE\n",remote);fclose(remote);
+    poll_remote_keys();assert(http_scan_rate==1000 && !http_paused);
+    remote=fopen(remote_keys_file,"a");assert(remote);fputs("FAST_FORWARD\n",remote);fclose(remote);
+    poll_remote_keys();assert(http_scan_rate==2000);
+    remote=fopen(remote_keys_file,"a");assert(remote);fputs("PLAY_PAUSE\nSKIP_BACK\nSKIP_FORWARD\n",remote);fclose(remote);
+    poll_remote_keys();assert(http_scan_rate==1000 && http_pending);
+    http_pending=0;
+    /* Logical volume works without physical IR mappings, including menu overlays. */
+    memset(vol_keys,0,sizeof vol_keys);vol_level=10;vol_muted=0;menu_mode=2;
+    remote=fopen(remote_keys_file,"a");assert(remote);fputs("VOL_UP\nVOL_DOWN\nMUTE\n",remote);fclose(remote);
+    poll_remote_keys();assert(vol_level==10 && vol_muted && AT8(fake_audio,ADEC_MUTED));
+    int web_tick=vol_tick;
+    audio_mode=NxClient_AudioOutputMode_eAuto;
+    remote=fopen(remote_keys_file,"a");assert(remote);fputs("VOL_DOWN\nMUTE\n",remote);fclose(remote);
+    poll_remote_keys();assert(vol_level==10 && vol_muted && vol_tick==web_tick);
+    audio_mode=NxClient_AudioOutputMode_ePcm;fake_audio_reject=3;
+    remote=fopen(remote_keys_file,"a");assert(remote);fputs("VOL_UP\n",remote);fclose(remote);
+    poll_remote_keys();assert(vol_level==10 && vol_muted && vol_tick==web_tick);
+    menu_mode=vol_muted=0;
+    puts("PASS web transport: scan speeds, combined play/pause, skips, logical menu volume, passthrough and failed gain rollback");
     assert(display_disconnects==pause_disconnects && video_releases==pause_releases);
     unlink(remote_keys_file);remote_keys_file=NULL;remote_keys_offset=0;menu_seen=stopping=0;
     puts("PASS single-player live pause, menu input focus, closing-key drain, opaque-menu audio and preserved user pause/mute");

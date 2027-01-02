@@ -480,6 +480,8 @@ LIVE_KEYS = ('CH_UP', 'CH_DOWN', 'RECORD', 'INFO') + tuple('D' + str(n) for n in
 REMOTE_KEYS = ('UP', 'DOWN', 'LEFT', 'RIGHT', 'OK', 'BACK', 'MENU', 'GUIDE', 'CH_UP', 'CH_DOWN',
                'RECORD', 'INFO', 'RED', 'STOP', 'PAUSE', 'PLAY', 'TEXT', 'POWER') + tuple('D' + str(n) for n in range(10))
 REMOTE_QUEUE = 16          # presses waiting for the page; older ones are dropped
+WEB_TRANSPORT_KEYS = ('PLAY_PAUSE', 'REWIND', 'FAST_FORWARD', 'SKIP_BACK', 'SKIP_FORWARD',
+                      'LIVE', 'VOL_UP', 'VOL_DOWN', 'MUTE')
 REMOTE_WAIT = 20.0         # seconds the page's long poll for remote presses may wait
 # Web interface on port 80 for phones and computers on the home network. It lives in a
 # root-file update target so that older TV-menu updaters accept it.
@@ -504,6 +506,8 @@ ASSETS = {'/guide.js': ('guide.js', 'application/javascript; charset=utf-8'),
           '/guide.css': ('guide.css', 'text/css; charset=utf-8'),
           '/phoenix.png': ('phoenix.png', 'image/png')}   # header logo
 IMG_PATH = re.compile(r'^/img/(\d{1,9})$')
+# TMDB pictures for the guide, from the web interface's key and cache (phoenix-web.py).
+ART_PATH = re.compile(r'^/art/img/([0-9a-f]{40})\.(jpg|png)$')
 # Finished recordings play from local disk with a Broadcom NAV index (made by mkindex), which
 # gives the vendor player real FF/RW/seek. Both folders are bound into the vendor chroot.
 RECORDINGS = Path('/mnt/recording-disk/phoenix-pvr/recordings')
@@ -513,6 +517,249 @@ CHROOT_INDEX = '/media/index'
 MKINDEX = '/opt/frontend/mkindex'
 STATUS_PRELOAD = '/opt/frontend/player-status.so'
 PLAYER_STATUS = ROOT/'tmp/player-status'   # written once a second by player-status.so
+# AirPlay screen mirroring (dvr/airplay): phoenix-mirror refreshes MIRROR_STATUS every
+# second while it shows a phone; the daemon publishes its state and pairing PIN in AIRPLAY_STATUS.
+MIRROR_STATUS = ROOT/'tmp/phoenix-mirror.json'
+AIRPLAY_STATUS = ROOT/'tmp/phoenix-airplay.json'
+MIRROR_STALE_SECONDS = 5
+
+
+def airplay_state(mirror=None, airplay=None, now=None):
+    """(device being mirrored or None, PIN to show or ''). Missing/stale files mean neither."""
+    device, pin = None, ''
+    try:
+        path = mirror or MIRROR_STATUS
+        if (now or time.time()) - path.stat().st_mtime <= MIRROR_STALE_SECONDS:
+            data = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(data, dict) and data.get('active'):
+                device = str(data.get('device') or '') or 'AirPlay device'
+    except (OSError, ValueError):
+        pass
+    try:
+        path = airplay or AIRPLAY_STATUS
+        path.stat()  # missing file: skip the read (other code mocks Path.read_text in tests)
+        data = json.loads(path.read_text(encoding='utf-8'))
+        value = str(data.get('pin') or '') if isinstance(data, dict) else ''
+        pin = value if len(value) == 4 and value.isdigit() else ''
+    except (OSError, ValueError):
+        pass
+    return device, pin
+AIRPLAY_DAEMON = Path('/usr/local/sbin/phoenix-airplay')     # static, runs outside the chroot
+AIRPLAY_MIRROR = Path('/usr/local/sbin/phoenix-mirror')      # NxClient side, copied into the chroot
+AIRPLAY_SETTINGS = Path('/mnt/recording-disk/phoenix-pvr/settings/airplay')   # key, paired phones
+AIRPLAY_KIT = Path('/data/phoenix-airplay')   # the first test kit's identity and paired phones, kept on first start
+AIRPLAY_PICTURE = {'low': 40, 'balanced': 80, 'smooth': 200}   # buffer_ms for phoenix-mirror
+
+
+AIRPLAY_TOOL_DIRS = ('/usr/sbin', '/usr/bin', '/sbin', '/bin')   # Alpine keeps chroot in /usr/sbin
+
+
+class MissingTool(OSError):
+    pass
+
+
+def system_tool(name, path=None):
+    """Absolute path of a system command: the menu's own PATH, then the usual system folders.
+    Children get their own environment, so a bare name would be looked up in that instead."""
+    found = shutil.which(name, path=os.pathsep.join(
+        [d for d in (os.environ.get('PATH', '') if path is None else path).split(os.pathsep) if d] + list(AIRPLAY_TOOL_DIRS)))
+    if not found:
+        raise MissingTool('missing command ' + name + ' (looked in PATH and ' + ', '.join(AIRPLAY_TOOL_DIRS) + ')')
+    return found
+
+
+def airplay_name():
+    """The name chosen in initial setup (the box's hostname), as phones list it."""
+    try:
+        name = Path('/etc/hostname').read_text(encoding='utf-8').strip()
+    except OSError:
+        name = ''
+    import socket
+    name = CONTROL.sub('', name or socket.gethostname() or 'Phoenix')[:60].strip()
+    return name or 'Phoenix'
+
+
+class AirPlay:
+    """Runs phoenix-airplay and phoenix-mirror while AirPlay is switched on in Settings.
+
+    Started by the menu at boot, so it follows the menu's lifetime: the menu stops it before
+    an update or shutdown. Settings live in viewing.json beside the other TV preferences.
+    The two programs restart after a crash (at most every 10 s) and after any change of
+    setting or box name."""
+    def __init__(self, viewing, root=None, daemon=AIRPLAY_DAEMON, mirror=AIRPLAY_MIRROR,
+                 settings=AIRPLAY_SETTINGS, logs=Path('/var/log'), name=airplay_name):
+        self.viewing, self.root = viewing, root or ROOT
+        self.daemon_file, self.mirror_file, self.settings, self.logs = daemon, mirror, settings, logs
+        self.name = name
+        self.lock = threading.Lock()
+        self.daemon = self.mirror = None
+        self.running_config = None
+        self.last_start = 0.0
+        self.error = ''
+        self.closed = False
+
+    def installed(self):
+        return self.daemon_file.is_file() and self.mirror_file.is_file()
+
+    def wanted(self):
+        """Settings for the programs, or None when AirPlay is off or not installed."""
+        v = self.viewing
+        if not v.airplay_enabled or not self.installed():
+            return None
+        return {'name': self.name(), 'pin': v.airplay_pin, 'buffer_ms': AIRPLAY_PICTURE[v.airplay_picture],
+                'audio_delay_ms': v.airplay_audio_delay_ms}
+
+    def status(self):
+        """'off', 'missing', 'starting', 'ready', 'mirroring' or 'failed', and the device
+        (when mirroring) or the reason (when failed)."""
+        if not self.viewing.airplay_enabled:
+            return 'off', ''
+        if not self.installed():
+            return 'missing', ''
+        with self.lock:
+            alive = self.daemon is not None and self.daemon.poll() is None
+        if not alive:
+            return ('failed', self.error) if self.error else ('starting', '')
+        device, _ = airplay_state()
+        if device is not None:
+            return 'mirroring', device
+        try:
+            data = json.loads((self.root/'tmp/phoenix-airplay.json').read_text(encoding='utf-8'))
+            return ('ready' if isinstance(data, dict) else 'starting'), ''
+        except (OSError, ValueError):
+            return 'starting', ''
+
+    def paired(self):
+        """Phones that typed a code, as the daemon records them: [{'name', 'model'}]."""
+        try:
+            lines = (self.settings/'clients').read_text(encoding='utf-8', errors='replace').splitlines()
+        except OSError:
+            return []
+        phones = []
+        for line in lines:
+            parts = line.split('\t')
+            if parts[0].strip():
+                phones.append({'name': CONTROL.sub('', parts[1] if len(parts) > 1 else '')[:60].strip(),
+                               'model': CONTROL.sub('', parts[2] if len(parts) > 2 else '')[:40].strip()})
+        return phones
+
+    def forget_paired(self):
+        """Forget every paired phone. The daemon reads the list at each connection, so each
+        is asked for a new code next time; nothing needs restarting."""
+        count = len(self.paired())
+        # Emptied, not deleted: an empty list also stops the test kit's list being copied again.
+        clients = self.settings/'clients'
+        if clients.exists():
+            temporary = clients.with_name('clients.new')
+            temporary.write_text('', encoding='utf-8'); os.chmod(temporary, 0o600); temporary.replace(clients)
+        print('AIRPLAY_PHONES_FORGOTTEN COUNT=' + str(count), flush=True)
+        return count
+
+    def config_text(self, wanted):
+        tmp = self.root/'tmp'
+        return ''.join(k + '=' + str(v) + '\n' for k, v in (
+            ('name', wanted['name']), ('pin', 'on' if wanted['pin'] else ''), ('audio', 'ac3'),
+            ('socket', tmp/'phoenix-airplay.sock'), ('status', tmp/'phoenix-airplay.json'),
+            ('keyfile', self.settings/'airplay.pem'), ('clients', self.settings/'clients'),
+            ('audio_delay_ms', wanted['audio_delay_ms'])))
+
+    def _prepare(self, wanted):
+        self.settings.mkdir(parents=True, exist_ok=True)
+        for name in ('airplay.pem', 'clients'):   # phones paired with the test kit stay paired
+            kept, old = self.settings/name, AIRPLAY_KIT/name
+            if not kept.exists() and old.is_file():
+                shutil.copyfile(old, kept)
+                os.chmod(kept, 0o600)
+        config = Path('/run/phoenix-airplay.conf') if self.root == ROOT else self.root/'tmp/phoenix-airplay.conf'
+        config.write_text(self.config_text(wanted), encoding='utf-8')
+        # The chroot cannot see /usr/local; keep a copy of phoenix-mirror inside it.
+        target = self.root/'opt/airplay/phoenix-mirror'
+        data = self.mirror_file.read_bytes()
+        if not target.is_file() or target.read_bytes() != data:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = target.with_name('phoenix-mirror.new')
+            temporary.write_bytes(data); temporary.chmod(0o755); temporary.replace(target)
+        return config
+
+    def _log(self, name):
+        path = self.logs/name
+        with contextlib.suppress(OSError):
+            path.replace(path.with_name(path.stem + '.previous.log'))
+        return path.open('ab')
+
+    def _start(self, wanted):
+        chroot = system_tool('chroot')   # before anything starts, so a missing one is reported alone
+        config = self._prepare(wanted)
+        self.daemon_file.chmod(0o755)   # updates install system files as 0644
+        with self._log('phoenix-airplay.log') as log:
+            self.daemon = subprocess.Popen([str(self.daemon_file), '-c', str(config)], stdin=subprocess.DEVNULL, cwd='/',
+                                           stdout=log, stderr=log, start_new_session=True)
+        # The same environment as phoenix-player gets, with the mirror's own settings.
+        env = dict({k: v for k, v in os.environ.items() if k not in ('LD_PRELOAD', 'LD_LIBRARY_PATH')},
+                   PLAYER_VOLUME_KEYS=volume_keys(), MIRROR_LATENCY_MS='auto',
+                   MIRROR_BUFFER_MS=str(wanted['buffer_ms']), MIRROR_TSM='1')
+        with self._log('phoenix-mirror.log') as log:
+            self.mirror = subprocess.Popen([chroot, str(self.root), '/lib/ld-linux-armhf.so.3', '--library-path',
+                                            '/opt/playback-test/lib:/lib', '/opt/airplay/phoenix-mirror',
+                                            '/tmp/phoenix-airplay.sock'], env=env, stdin=subprocess.DEVNULL, cwd='/',
+                                           stdout=log, stderr=log, start_new_session=True)
+        self.running_config = wanted
+        print('AIRPLAY_STARTED NAME=' + json.dumps(wanted['name']) + ' PIN=' + ('on' if wanted['pin'] else 'off'), flush=True)
+
+    def stop(self):
+        with self.lock:
+            self.closed = True
+            self._stop()
+
+    def _stop(self):
+        # The mirror first: it gives the decoders back and asks for live TV again.
+        for attr in ('mirror', 'daemon'):
+            process = getattr(self, attr)
+            if process is not None:
+                with contextlib.suppress(Exception):
+                    stop_group(process, grace=4)
+                setattr(self, attr, None)
+        if self.running_config is not None:
+            print('AIRPLAY_STOPPED', flush=True)
+        self.running_config = None
+        with contextlib.suppress(OSError):
+            (self.root/'tmp/phoenix-airplay.json').unlink()
+
+    def check(self, now=None):
+        """Bring the programs in line with the settings. Called every few seconds."""
+        now = time.monotonic() if now is None else now
+        wanted = self.wanted()
+        with self.lock:
+            if self.closed:
+                return
+            dead = any(p is not None and p.poll() is not None for p in (self.daemon, self.mirror))
+            if wanted == self.running_config and not dead:
+                return
+            if wanted is not None and (dead or self.running_config is None) and now - self.last_start < 10:
+                return   # crash loop guard
+            self._stop()
+            if wanted is None:
+                self.error = ''
+                return
+            self.last_start = now
+            try:
+                self._start(wanted)
+                self.error = ''
+            except (OSError, subprocess.SubprocessError) as exc:
+                missing = getattr(exc, 'filename', None)
+                self.error = (str(exc) if isinstance(exc, MissingTool) or not missing
+                              else 'missing ' + str(missing) + ' (' + (exc.strerror or str(exc)) + ')')[:160]
+                print('AIRPLAY_START_FAILED', self.error, flush=True)
+                self._stop()
+            if dead:
+                print('AIRPLAY_RESTARTED', flush=True)
+
+    def run(self, stop):
+        while not stop.wait(3):
+            with contextlib.suppress(Exception):
+                self.check()
+
+
 # Keep Chromium on screen (transparent) while the vendor player runs, so the page can draw
 # the playback bar over the video. Verified on the DVR, 11 Nov 2026.
 OVERLAY = True
@@ -748,7 +995,7 @@ def player_audio_mode():
 
 class LiveMenuFocus:
     """Session-owned native input focus; opaque menus mute without changing user volume."""
-    KEYS = ('UP','DOWN','LEFT','RIGHT','OK','BACK','STOP','PAUSE','PLAY')
+    KEYS = ('UP','DOWN','LEFT','RIGHT','OK','BACK','STOP','PAUSE','PLAY') + WEB_TRANSPORT_KEYS
     def __init__(self, controller, folder):
         self.c, self.folder, self.mode = controller, Path(folder), None
         self.path = self.folder/('live-menu-' + secrets.token_hex(8))
@@ -804,10 +1051,12 @@ class Controller:
         # 'frozen': Pause on the live tuner holds its picture; nothing else plays yet.
         self.live_mode = None
         self.player_focus = None
+        self.recording_transport = None   # None while preparing; False for an unsupported player.
         self.live_shared_window = False
         self.live_switch = threading.Event()   # set by the page on Pause/Left during 'relay'/'frozen'
         self.live_switch_at = None
         self.live_navigation = []
+        self.web_transport = []
         self.live_action = 'pause'              # 'pause', or while frozen 'play' / 'buffer'
         self.live_frozen = None                 # {'pos': buffer ms, 'pts': 45 kHz PTS} while frozen
         self.live_source = None                 # 'tuner' (dedicated live tuner) or 'relay'
@@ -857,6 +1106,42 @@ class Controller:
         menu.scan_channels = self._request_scan
         menu.channel_changed = self._channel_changed
         menu.configure_volume = self._configure_volume
+        self.airplay = None          # AirPlay service (serve); None in tests and without it
+        self.mirror_device = None    # device being mirrored at the last view()
+        menu.airplay_changed = self._airplay_changed
+        menu.airplay_status = lambda: self.airplay.status() if self.airplay is not None else ('missing', '')
+        menu.airplay_code = lambda: airplay_state()[1] if self.airplay is not None else ''
+        menu.airplay_paired = lambda: len(self.airplay.paired()) if self.airplay is not None else 0
+        menu.airplay_forget = lambda: self.airplay.forget_paired() if self.airplay is not None else 0
+        menu.airplay_name = airplay_name
+
+    def web_viewing_settings(self, values):
+        """Save shared TV preferences without navigating or interrupting the TV menu."""
+        with self.lock:
+            allowed = {'timeshift_gb', 'timeshift_continuous', 'menu_overlay', 'resume', 'hdmi_audio'}
+            if not values or set(values) - allowed:
+                raise ValueError('Unknown viewing setting')
+            for name in ('timeshift_continuous', 'menu_overlay', 'resume'):
+                if name in values and type(values[name]) is not bool:
+                    raise ValueError('Choose on or off')
+            if 'hdmi_audio' in values and values['hdmi_audio'] not in ('pcm', 'dolby'):
+                raise ValueError('Choose PCM or Dolby Passthrough')
+            settings = self.menu.viewing
+            if 'timeshift_gb' in values:
+                gb = values['timeshift_gb']
+                if gb is not None and (type(gb) is not int or not 1 <= gb <= settings.max_buffer_gb()):
+                    raise ValueError('Available space changed. Reduce the buffer size and try again.')
+            before = settings.hdmi_audio
+            settings.save(**values)
+            if settings.hdmi_audio != before:
+                try:
+                    sync_audio_mode(settings)
+                except OSError:
+                    settings.save(hdmi_audio=before)
+                    raise
+            if self.menu.page == 'hdmi-audio' or self.menu.page.startswith('timeshift-'):
+                self.menu.refresh()
+            self.revision += 1
 
     def _channel_changed(self, uuid, enabled):
         self._invalidate_channels()
@@ -1239,6 +1524,7 @@ class Controller:
                 and self.live_source in ('tuner', 'relay', 'mapped'))
 
     def _show_overlay(self):
+        self.web_transport = [key for key in self.web_transport if key in ('VOL_UP', 'VOL_DOWN', 'MUTE')]
         self.overlay = True
         self.menu_activity = time.monotonic()
         if self.live_mode in ('buffer', 'frozen') and self.live_source != 'mapped':
@@ -1414,6 +1700,7 @@ class Controller:
         self._clear_pick()
         self.live_switch.clear()
         self.live_navigation = []
+        self.web_transport = []
         self.live_return.clear()
         self.subtitles.stop()
         if isinstance(self.timeshift, Timeshift) and not self.live_shared_window:
@@ -1516,8 +1803,80 @@ class Controller:
             return self._view()
 
     def view(self):
+        device, pin = airplay_state()
+        if device is not None and self.mirror_device is None:
+            self._mirror_started()
+        self.mirror_device = device
+        if device is None and self.menu.page == 'airplay':
+            with self.lock:   # keep the AirPlay page's status line current
+                before = self.menu.message
+                self.menu.refresh()
+                if self.menu.message != before:
+                    self.revision += 1
+        if device is not None:
+            # The phone's picture is under the page: keep it transparent. The distinct
+            # revision makes the page redraw on start/end and refuses menu commands meanwhile.
+            return {'revision': -1 - self.revision, 'page': 'mirror', 'title': '', 'rows': [], 'selected': 0,
+                    'status': text('Mirroring from ' + device), 'playback': True, 'overlay': False,
+                    'mirror': text(device, 60), 'clock': clock()}
         with self.lock:
-            return self._view()
+            view = self._view()
+        if pin:
+            view['airplay_pin'] = pin
+        return view
+
+    def _mirror_started(self):
+        """A phone started mirroring: close the menu so its picture is not hidden behind it
+        and the TV shows the phone, or live TV, when mirroring ends."""
+        with self.lock:
+            self.menu_hidden = True
+            self.menu.stack, self.menu.page, self.menu.pending, self.menu.selection = [], 'home', None, 0
+            self.menu.message = ''
+            with contextlib.suppress(Exception):
+                self.menu.refresh()
+            self.revision += 1
+        print('AIRPLAY_MENU_CLOSED', flush=True)
+
+    def web_airplay_settings(self, values):
+        """Web Settings > AirPlay: the same settings as the TV menu's AirPlay page."""
+        with self.lock:
+            if values == {'forget_paired': True}:
+                count = self.airplay.forget_paired() if self.airplay is not None else 0
+                if self.menu.page == 'airplay':
+                    self.menu.refresh()
+                self.revision += 1
+                return {'forgotten': count}
+            allowed = {'airplay_enabled', 'airplay_pin', 'airplay_picture', 'airplay_audio_delay_ms'}
+            if not values or set(values) - allowed:
+                raise ValueError('Unknown AirPlay setting')
+            for name in ('airplay_enabled', 'airplay_pin'):
+                if name in values and type(values[name]) is not bool:
+                    raise ValueError('Choose on or off')
+            if 'airplay_picture' in values and values['airplay_picture'] not in AIRPLAY_PICTURE:
+                raise ValueError('Choose Low delay, Balanced or Smooth')
+            delay = values.get('airplay_audio_delay_ms', 0)
+            if type(delay) is not int or not -native.AIRPLAY_DELAY_MAX <= delay <= native.AIRPLAY_DELAY_MAX:
+                raise ValueError('Sound delay must be between -%d and %d ms' % (native.AIRPLAY_DELAY_MAX, native.AIRPLAY_DELAY_MAX))
+            self.menu.viewing.save(**values)
+            if self.menu.page in ('airplay', 'airplay-delay'):
+                self.menu.refresh()
+            self.revision += 1
+        self._airplay_changed()
+
+    def _airplay_changed(self):
+        if self.airplay is not None:
+            threading.Thread(target=self.airplay.check, daemon=True).start()
+
+    def airplay_view(self):
+        v = self.menu.viewing
+        state, device = self.airplay.status() if self.airplay is not None else ('missing', '')
+        return {'enabled': v.airplay_enabled, 'pin': v.airplay_pin, 'picture': v.airplay_picture,
+                'audio_delay_ms': v.airplay_audio_delay_ms, 'delay_max': native.AIRPLAY_DELAY_MAX,
+                'delay_step': native.AIRPLAY_DELAY_STEP, 'name': airplay_name(), 'state': state,
+                'device': device if state == 'mirroring' else '', 'error': device if state == 'failed' else '',
+                'code': airplay_state()[1] if state == 'ready' else '',
+                'paired': self.airplay.paired() if self.airplay is not None else [],
+                'pictures': [{'id': k, 'name': n} for k, n in native.AIRPLAY_PICTURES]}
 
     def _view(self):
         if self.player_focus is not None:
@@ -1695,6 +2054,8 @@ class Controller:
 
     def _begin(self, stream, item, active):
         """Hand a stream to the runner (lock held)."""
+        self.web_transport = []
+        self.recording_transport = None
         if (stream.startswith('/stream/') and isinstance(self.timeshift, Timeshift)
                 and self.timeshift.stream != stream):
             self._cancel_live_channel()
@@ -1886,13 +2247,107 @@ class Controller:
     # --- Web interface (phoenix-web.py) -------------------------------------------------
 
     def remote_press(self, key):
-        """A button on the web remote: queued for the page, which handles it as a key press."""
+        """Queue menu keys for the page and transport keys for the current playback."""
+        if key == 'STOP':
+            with self.lock:
+                if not self.standby and self.pending is not None and self.pending[0].startswith('/dvrfile/'):
+                    return self._web_stop_locked()
+        if key in WEB_TRANSPORT_KEYS:
+            with self.lock:
+                recording = self.pending is not None and self.pending[0].startswith('/dvrfile/')
+                if (self.standby or self.pending is None or self.interrupt.is_set()
+                        or not (recording or (self.playing or {}).get('live'))):
+                    raise ValueError('Start live TV or a recording on the television first.')
+                if recording:
+                    if key == 'LIVE':
+                        raise ValueError('Go live is available only during live TV.')
+                    if self.recording_transport is False:
+                        raise ValueError('Web playback controls require the current Phoenix player.')
+                    if key in ('REWIND', 'FAST_FORWARD', 'SKIP_BACK', 'SKIP_FORWARD') and self.pending[2] is None:
+                        raise ValueError('Seeking is unavailable until this recording has a local playback index.')
+                if self.overlay and key not in ('VOL_UP', 'VOL_DOWN', 'MUTE'):
+                    raise ValueError('Close the TV menu before using playback controls.')
+                if key in ('VOL_UP', 'VOL_DOWN', 'MUTE') and self.menu.viewing.hdmi_audio == 'dolby':
+                    raise ValueError('Volume is controlled by the TV in Dolby Passthrough mode.')
+                if len(self.web_transport) >= REMOTE_QUEUE:
+                    raise ValueError('Playback controls are busy. Please try again shortly.')
+                self.web_transport.append(key)
+                self.menu_activity = time.monotonic()
+            return True
         if key not in REMOTE_KEYS:
             raise ValueError('Unknown key')
         with self.remote_ready:
             self.remote_keys = (self.remote_keys + [key])[-REMOTE_QUEUE:]
             self.remote_ready.notify_all()
         return True
+
+    def service_web_transport(self):
+        """Runner-owned dispatch: keep ordered input through decoder handover.
+
+        One direct-live action per loop lets its freeze/handover complete before
+        the following toggle. Buffered/recording commands use the native queue.
+        """
+        with self.lock:
+            if self.standby or self.pending is None or self.interrupt.is_set():
+                self.web_transport = []
+                return
+            if not self.web_transport:
+                return
+            key = self.web_transport[0]
+            volume = key in ('VOL_UP', 'VOL_DOWN', 'MUTE')
+            if self.overlay and not volume:
+                self.web_transport.pop(0)
+                return
+            if self.pending[0].startswith('/dvrfile/'):
+                if self.recording_transport is False:
+                    self.web_transport = []
+                    self._notify('Web playback controls require the current Phoenix player.')
+                    return
+                if self.player_focus is None:
+                    return   # Keep ordered commands while the recording/index starts.
+                self.web_transport.pop(0)
+                try:
+                    self.player_focus.press(key)
+                except (OSError, ValueError):
+                    self._notify('Playback control is unavailable. Please reopen the recording.')
+                self.osd_seq += 1
+                return
+            if self.live_source == 'mapped' and self.player_focus is not None:
+                self.web_transport.pop(0)
+                if key == 'LIVE':
+                    self.live_return.set()
+                else:
+                    try:
+                        self.player_focus.press(key)
+                    except (OSError, ValueError):
+                        self._notify('Playback control is unavailable. Please reselect the channel.')
+                self.osd_seq += 1
+                return
+            if self.live_source == 'relay':
+                self.web_transport.pop(0)
+                self._notify('Live playback controls are unavailable for this stream. Please reselect the channel.')
+                return
+            if self.live_source != 'tuner' or self.live_mode not in ('relay', 'frozen') or self.live_switch.is_set():
+                return   # Startup/handover owns the decoder; keep this session's input.
+            self.web_transport.pop(0)
+            if volume:
+                answer = manager_volume(key)
+                if not answer or not answer.get('ok'):
+                    self._notify('Volume control is unavailable. Check HDMI audio settings.')
+            elif key == 'LIVE':
+                if self.live_mode == 'frozen': self.live_return.set()
+            elif key == 'PLAY_PAUSE':
+                self.live_action = 'play' if self.live_mode == 'frozen' else 'pause'
+                self.live_navigation = []
+                self.live_switch_at = time.time()
+                self.live_switch.set()
+            elif self.live_mode == 'frozen' or key in ('REWIND', 'SKIP_BACK'):
+                self.live_action = {'REWIND':'rewind', 'FAST_FORWARD':'forward',
+                                    'SKIP_BACK':'left', 'SKIP_FORWARD':'right'}[key]
+                self.live_navigation = [self.live_action]
+                self.live_switch_at = time.time()
+                self.live_switch.set()
+            self.osd_seq += 1
 
     def player_key(self, revision, key):
         """Ordered web-remote transport input for this mapped playback session only."""
@@ -1938,6 +2393,21 @@ class Controller:
             if playing:
                 out['playing'] = {'title': playing.get('title', ''), 'live': bool(playing.get('live')),
                                   'channel': playing.get('channel', ''), 'mode': self.live_mode or ''}
+                recording = self.pending[0].startswith('/dvrfile/')
+                native_status = self.live_source == 'mapped' or (recording and self.player_focus is not None)
+                status = (read_player_status() or {}) if native_status else {}
+                rate = status.get('rate', 1000)
+                if status.get('buffering'): state = 'Buffering'
+                elif self.live_mode == 'frozen' or status.get('state') == 2: state = 'Paused'
+                elif abs(rate) > 1000: state = ('Rewind ' if rate < 0 else 'Fast forward ') + str(abs(rate) // 1000) + 'x'
+                else: state = 'Playing' if recording or self.live_mode == 'buffer' else 'Live TV'
+                out['playing']['state'] = state
+                if native_status: volume = status
+                elif recording: volume = {}
+                else: volume = read_player_status(ROOT/'tmp/live-volume') or {}
+                out['playing']['volume'] = volume.get('vol', -1)
+                out['playing']['muted'] = bool(volume.get('mute'))
+            out['notice'] = self.notice if time.time() < self.notice_until else ''
             return out
 
     def web_tuners(self):
@@ -1997,20 +2467,26 @@ class Controller:
     def web_stop(self):
         """Stop whatever is playing and go back to the menu."""
         with self.lock:
-            if self.pending is None:
-                return False
-            self.next_play, self.after_play = None, None
-            self.overlay = False
-            self._clear_digits()
-            self._clear_pick()
-            self.interrupt.set()
-            self.revision += 1
-            print('WEB_STOP', flush=True)
-            return True
+            return self._web_stop_locked()
+
+    def _web_stop_locked(self):
+        if self.pending is None:
+            return False
+        self.web_transport = []
+        self.next_play, self.after_play = None, None
+        self.overlay = False
+        self._clear_digits()
+        self._clear_pick()
+        self.interrupt.set()
+        self.revision += 1
+        print('WEB_STOP', flush=True)
+        return True
 
     def finish_playback(self, preserve_viewing=False):
         self.subtitles.stop()
         with self.lock:
+            self.web_transport = []
+            self.recording_transport = None
             try:
                 self._save_position()
             except Exception as exc:   # never block the return to the menu
@@ -2140,6 +2616,16 @@ class MenuHandler(http.server.BaseHTTPRequestHandler):
             except Exception as exc:
                 print('GUIDE_ERROR', type(exc).__name__, flush=True)
                 self.send(502, {'error': 'guide unavailable'})
+        elif self.path.startswith('/api/art?'):
+            self.send(200, {'picture': guide_art(self.server.controller, self.path)})
+        elif ART_PATH.match(self.path):
+            web = getattr(self.server.controller, 'web', None)
+            try:
+                data, kind = web.artwork.image(*ART_PATH.match(self.path).groups())
+            except (AttributeError, OSError, ValueError):
+                self.send(404, {'error': 'no picture'})
+            else:
+                self.send(200, data, kind)
         elif self.path in ASSETS:
             name, kind = ASSETS[self.path]
             try:
@@ -2318,10 +2804,18 @@ class Runner:
                 pass
         token = '/' + secrets.token_hex(24) + '.ts'  # player may pick its input handler by suffix
         player = growing = grown_nav = None
+        recording_stack = contextlib.ExitStack()
+        self._recording_focus = None
         startup_error = None
         live = False
         PLAYER_AUDIO[:] = []
         try:
+            if stream.startswith('/dvrfile/'):
+                supported = self._recording_transport_available()
+                with self.c.lock:
+                    self.c.recording_transport = supported
+                if supported:
+                    self._recording_focus = recording_stack.enter_context(LiveMenuFocus(self.c, ROOT/'tmp'))
             if local:
                 PLAYER_AUDIO[:] = file_audio_args(RECORDINGS/local[0][len(CHROOT_RECORDINGS) + 1:])
             if local and len(local) > 2:
@@ -2376,11 +2870,13 @@ class Runner:
                     player = self._launch(buffered[0], True, buffered[1])
                 elif not self.play_stop.is_set():
                     self.tokens[token] = stream
-                    player = self.launch_player('http://127.0.0.1:9992' + token, active)
+                    launch = self._launch if stream.startswith('/dvrfile/') else self.launch_player
+                    player = launch('http://127.0.0.1:9992' + token, active)
             print('PLAYBACK_GROWING_RECORDING=' + str(int(active)) + ' LOCAL_INDEX=' + str(int(bool(local))) +
                   ' TIMESHIFT=' + str(int(live)) + ' AUDIO=' + (' '.join(PLAYER_AUDIO) or 'probe'), flush=True)
             while (player is not None and player.poll() is None and not self.stop.wait(0.2)
                    and not self.c.interrupt.is_set()):
+                self.c.service_web_transport()
                 self.c.maintenance()
                 self._background_buffer()
         finally:
@@ -2388,6 +2884,8 @@ class Runner:
             if getattr(self, '_current', None) is not None and self._current is not player:
                 self._stop_player(self._current)
             self._current = None
+            recording_stack.close()
+            self._recording_focus = None
             self.c.live_shared_window = False   # All borrowers have exited before capture teardown.
             if getattr(self.c, 'volume_unmute_pending', False):
                 # Retire the live IR receiver before clearing its last persisted Mute press.
@@ -2440,6 +2938,24 @@ class Runner:
             if shared and self.c.interrupt.is_set() and isinstance(self.timeshift,Timeshift):
                 self.timeshift.cancel()
 
+    def _recording_transport_available(self):
+        """Old/vendor players can still play; only advertise commands they understand."""
+        if player_program() != 'phoenix':
+            return False
+        features = getattr(self, '_recording_features', None)
+        if features is None:
+            try:
+                probe = subprocess.run(['chroot', str(ROOT), '/lib/ld-linux-armhf.so.3',
+                    '--library-path', '/opt/playback-test/lib:/lib', PHOENIX_PLAYER, '--features'],
+                    capture_output=True, text=True, timeout=3,
+                    env={k:v for k,v in os.environ.items() if k not in ('LD_PRELOAD', 'LD_LIBRARY_PATH')})
+                if probe.returncode:
+                    return False
+                features = self._recording_features = set(probe.stdout.split())
+            except (OSError, subprocess.TimeoutExpired):
+                return False
+        return {'live-menu-focus-v1', 'web-remote-v1'} <= features
+
     def _launch(self, *args):
         if getattr(self, 'play_stop', None) is not None and self.play_stop.is_set():
             return _Finished()
@@ -2451,6 +2967,10 @@ class Runner:
             except OSError:self.c.subtitle_tracks=[]
         metadata = ts.playback_env() if (isinstance(ts, Timeshift) and args and
                                         args[0] == getattr(ts, 'chroot_dir', CHROOT_TIMESHIFT) + '/live.ts') else {}
+        focus = getattr(self, '_recording_focus', None)
+        if focus is not None:
+            metadata.update(PLAYER_MENU_FILE='/tmp/'+focus.path.name,
+                            PLAYER_KEYS_FILE='/tmp/'+focus.keys.name)
         PLAYER_EXTRA_ENV.update(metadata)
         try:
             if getattr(self, 'play_stop', None) is not None and self.play_stop.is_set():
@@ -2513,7 +3033,7 @@ class Runner:
                         '--library-path','/opt/playback-test/lib:/lib',PHOENIX_PLAYER,'--features'],
                         capture_output=True,text=True,timeout=3,
                         env={k:v for k,v in os.environ.items() if k not in ('LD_PRELOAD','LD_LIBRARY_PATH')})
-                    if probe.returncode or not {'mapped-stream-v4', 'live-menu-focus-v1'} <= set(probe.stdout.split()):
+                    if probe.returncode or not {'mapped-stream-v4', 'live-menu-focus-v1', 'web-remote-v1'} <= set(probe.stdout.split()):
                         raise RuntimeError('The live buffer player version does not match')
                     self._mapped_features = set(probe.stdout.split())
                     self._mapped_feature = True
@@ -2616,6 +3136,7 @@ class Runner:
         player, near, was_paused, resumed, navigated = None, 0, False, False, False
         decoding = True
         while not self.stop.wait(0.2):
+            c.service_web_transport()
             c.maintenance()
             if ts.writer is None or not ts.writer.is_alive():
                 print('LIVE_TUNER_STREAM_ENDED', flush=True)
@@ -2785,6 +3306,7 @@ class Runner:
         print('LIVE_DIRECT AUDIO=' + (' '.join(PLAYER_AUDIO) or 'probe'), flush=True)
         near, was_paused, resumed, navigated = 0, False, False, False
         while not self.stop.wait(0.2) and not c.interrupt.is_set():
+            c.service_web_transport()
             c.maintenance()
             if c.interrupt.is_set():
                 break
@@ -3282,6 +3804,11 @@ def manager_freeze(on):
 def manager_hold():
     """Stop live decode while its owning process retains the displayed video window."""
     return _manager_json('/decode/hold','LIVE_PICTURE_HOLD')
+
+
+def manager_volume(key):
+    action = {'VOL_UP':'up', 'VOL_DOWN':'down', 'MUTE':'mute'}[key]
+    return _manager_json('/decode/volume/' + action, 'LIVE_WEB_VOLUME')
 
 
 def live_tuner_url(api, stream):
@@ -3995,6 +4522,26 @@ def theme_logo(themes):
         return None
 
 
+def guide_art(controller, path):
+    """A TMDB backdrop or poster for a guide programme, as a page-local URL, or ''.
+
+    Uses the web interface's Artwork (same key, cache and rate limit); nothing is asked
+    when the web interface is not running or no key is set."""
+    web = getattr(controller, 'web', None)
+    if web is None or not hasattr(web, 'artwork'):
+        return ''
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+    title = epg.clean(query.get('title', [''])[0], 100)
+    kind = epg.clean(query.get('kind', [''])[0], 12)
+    try:
+        art = web.artwork.lookup(title, kind) or {}
+    except Exception as exc:
+        print('GUIDE_ART_ERROR', type(exc).__name__, flush=True)
+        return ''
+    picture = art.get('backdrop') or art.get('poster') or ''
+    return picture.replace('/api/art/img/', '/art/img/') if picture.startswith('/api/art/img/') else ''
+
+
 def start_web(controller, module=WEB_MODULE):
     """Start the web interface (port 80) if its module is installed. Never stops the menu."""
     if not module.is_file():
@@ -4005,6 +4552,7 @@ def start_web(controller, module=WEB_MODULE):
         web = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(web)
         server = web.WebServer(controller, native)
+        controller.web = server   # the TV guide borrows its TMDB pictures
     except Exception as exc:
         print('WEB_INTERFACE_UNAVAILABLE', type(exc).__name__, str(exc)[:120], flush=True)
         return None
@@ -4037,6 +4585,9 @@ def serve(config, probe):
         sync_volume_keys()
         sync_audio_mode(controller.menu.viewing)
         print('HTML_MENU_READY PORT=' + str(PORT), flush=True)
+        airplay = controller.airplay = AirPlay(controller.menu.viewing)
+        threading.Thread(target=airplay.check, daemon=True).start()
+        threading.Thread(target=airplay.run, args=(stop,), daemon=True).start()
         web = start_web(controller)
         indexer = Indexer(stop, controller)
         threading.Thread(target=indexer.run, daemon=True).start()
@@ -4044,6 +4595,8 @@ def serve(config, probe):
         Runner(controller, launch_browser, player_launcher, stop, proxy.tokens,
                overlay=OVERLAY, status_file=PLAYER_STATUS, timeshift=timeshift).run()
     finally:
+        if controller.airplay is not None:
+            controller.airplay.stop()
         proxy.tokens.clear()
         for s in (server, proxy):
             s.shutdown(); s.server_close()

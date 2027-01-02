@@ -6,7 +6,7 @@ parser.add_argument('--vendor-runtime',type=Path,required=True)
 parser.add_argument('--dist',type=Path,required=True)
 parser.add_argument('--report',type=Path)
 parser.add_argument('--files', nargs='+',
-                    choices=('mkindex','phoenix-player','player-controls.so','player-status.so','player-livefile.so','tuner-manager','wifi-dma'),
+                    choices=('mkindex','phoenix-player','player-controls.so','player-status.so','player-livefile.so','tuner-manager','wifi-dma','phoenix-mirror'),
                     default=('mkindex','phoenix-player','player-controls.so','player-status.so','player-livefile.so','tuner-manager','wifi-dma'),
                     help='Verify selected components; by default verify the complete native bundle')
 args=parser.parse_args()

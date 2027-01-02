@@ -46,7 +46,9 @@ def build(runtime, signing_key, output, public_key=None):
                     name = 'rootfs/'+member.name
                     if not member.isfile() or not updater.allowed(name) or name in files:
                         raise ValueError('Invalid or duplicate system update target: '+name)
-                    files[name] = bundle.extractfile(member).read(); modes[name] = 0o644
+                    files[name] = bundle.extractfile(member).read()
+                    modes[name] = 0o755 if name in ('rootfs/usr/local/sbin/phoenix-airplay', 'rootfs/usr/local/sbin/phoenix-mirror',
+                                                   'rootfs/usr/local/sbin/phoenix-ffmpeg', 'rootfs/usr/local/sbin/phoenix-ffprobe') else 0o644
     version = files['data/native-frontend/version.txt'].decode().strip()
     release = re.fullmatch(r'phoenix-update-(\d{4})-(\d{2})-(\d{2})-build(\d+)\.tar\.gz', output.name)
     if release and version != '{}.{}.{}-build{}'.format(*release.groups()):

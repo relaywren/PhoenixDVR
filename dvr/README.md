@@ -1,9 +1,9 @@
 # Phoenix DVR
 
-Build71 fixes fresh-install preparation of the complete system bundle, including
-optional theme packs. It retains build70 playback and native components. Existing
-DVRs can use the signed update while retaining settings and recordings. Hardware
-acceptance of a fresh build71 installation is pending.
+Build76 adds browser video playback, guide filters and favourites, grouped
+recordings, resume positions, TMDB pictures and processor-use monitoring.
+Self-contained browser video commands accompany fresh installs and updates.
+AirPlay, web controls, themes and the installed-build display fix are retained.
 
 Phoenix turns a set-top box with a built-in hard drive back into a working TV
 recorder. Plug in an antenna, and you get live TV you can pause, a programme

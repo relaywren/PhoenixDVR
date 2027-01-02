@@ -1,0 +1,3 @@
+/* Optional web companion. Shared colours/fonts work without this file. */
+.card { border-radius: 16px; }
+.btn.hot, .pad .ok { box-shadow: 0 2px 8px rgba(0,0,0,.25); }

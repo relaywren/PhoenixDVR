@@ -56,6 +56,45 @@ def tz_offset(now=None):
         return 0
 
 
+# Broadcast content nibbles (EN 300 468 content descriptor, as Tvheadend reports them).
+# 0x1 is "movie/drama" and covers comedy and drama series too, so it only counts when
+# nothing marks the programme as an episode.
+GENRE_KIND = {0x1: 'movie', 0x2: 'news', 0x4: 'sport', 0x5: 'kids'}
+MOVIE_SECONDS = 75 * 60
+
+
+def programme_kind(e):
+    """movie, series, news, sport, kids or other, for the web guide's filters.
+
+    The broadcast genre decides when it names one of those; otherwise a programme with an
+    episode number, episode title or series link is a series, and anything else of 75
+    minutes or more is taken to be a movie."""
+    kinds = set()
+    for code in e.get('genre') or ():
+        try:
+            kind = GENRE_KIND.get((int(code) >> 4) & 0xf)
+        except (TypeError, ValueError):
+            continue
+        if kind:
+            kinds.add(kind)
+    for kind in ('news', 'sport', 'kids'):
+        if kind in kinds:
+            return kind
+    title = clean(e.get('title'), 80)
+    subtitle = clean(e.get('subtitle'), 80)
+    if (clean(e.get('episodeOnscreen'), 24) or e.get('episodeUri') or e.get('serieslinkUri') or
+            (subtitle and subtitle != title)):
+        return 'series'
+    if 'movie' in kinds:
+        return 'movie'
+    try:
+        if int(e['stop']) - int(e['start']) >= MOVIE_SECONDS:
+            return 'movie'
+    except (KeyError, TypeError, ValueError):
+        pass
+    return 'other'
+
+
 def slot_floor(t):
     return int(t) // SLOT * SLOT
 
@@ -124,7 +163,8 @@ class Guide:
                 'id': eid, 'start': s, 'stop': t, 'title': clean(e.get('title'), 80) or 'Untitled',
                 'episode': ' · '.join(x for x in (episode, subtitle) if x and x != clean(e.get('title'), 80)),
                 'desc': clean(e.get('summary') or e.get('description'), 400),
-                'image': image(e.get('image')),
+                # Not 'kind': the TV guide (guide.js) marks its filler cells with that key.
+                'image': image(e.get('image')), 'category': programme_kind(e),
                 'rec': bool(e.get('dvrUuid')) and str(e.get('dvrState', '')) not in ('', 'missed')})
         for row in grouped.values():
             row.sort(key=lambda x: x['start'])

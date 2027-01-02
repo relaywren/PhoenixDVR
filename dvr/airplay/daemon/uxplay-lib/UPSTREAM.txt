@@ -1,0 +1,24 @@
+Vendored from UxPlay (https://github.com/FDH2/UxPlay), directory lib/ only.
+
+Commit:  026f9ba0a59d41002958e32f594c50d4be12c687
+Date:    2026-12-20 11:24:57 -0500
+Fetched: 2026-12-31
+
+Taken unchanged: every file under lib/ except those listed below.
+Left out:
+  lib/dns_sd*          Avahi / Bonjour client glue; this build uses the built-in mdnsd/ instead
+  lib/CMakeLists.txt   (and the subdirectory CMakeLists.txt files) - dvr/airplay/build.sh compiles the files directly
+Also left out: everything outside lib/ (UxPlay's own GStreamer player, uxplay.cpp, renderers,
+docs), because phoenix-airplay.c supplies its own main and callbacks.
+
+Added:  LICENSE-UxPlay-GPL-3.0 (UxPlay's LICENSE file, verbatim).
+Inside: playfair/LICENSE.md (GPL-3.0), llhttp/LICENSE-MIT, mdnsd/ headers (LGPL-2.1 notices
+        in the files), file headers carry their own copyright notices (RPiPlay/UxPlay, LGPL-2.1+
+        or GPL-3.0).
+
+Because playfair/ is GPL-3.0, the combined daemon binary (phoenix-airplay) is GPL-3.0-or-later.
+Its full source (this tree, phoenix-airplay.c, protocol/, build.sh, build-deps.sh and the pinned
+dependency tarballs or their URLs and hashes) must accompany any binary that is distributed.
+
+To update: replace this directory with lib/ from a newer UxPlay commit (same exclusions),
+update the commit above, rebuild, and re-run the host smoke test (daemon/host-build.sh).

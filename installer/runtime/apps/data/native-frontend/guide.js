@@ -231,12 +231,42 @@
             pic.style.backgroundSize = ev && ev.image ? 'cover' : 'auto 50%';
             pic.className = 'hasImg';
         };
+        // A programme still that will not load gives way to a TMDB picture.
+        probe.onerror = function () {
+            if (picUrl === url && ev && ev.image && ev.title) { wantArt(ch, ev, true); }
+        };
         probe.src = url;
+    }
+
+    // TMDB pictures (the web interface's key and cache) for programmes without a still.
+    // Asked only once the cursor rests, and remembered per title for this page.
+    var artCache = {}, artTimer = null, artWanted = '';
+    function wantArt(ch, ev, still) {
+        if (artTimer) { clearTimeout(artTimer); artTimer = null; }
+        artWanted = '';
+        if (!ev || !ev.title || (ev.image && !still)) { return; }
+        var key = (ev.category || '') + '|' + ev.title;
+        artWanted = key;
+        function show() {
+            if (artWanted === key && artCache[key]) {
+                setPic(ch, { image: artCache[key], title: ev.title, category: ev.category });
+            }
+        }
+        if (artCache.hasOwnProperty(key)) { show(); return; }
+        artTimer = setTimeout(function () {
+            artTimer = null;
+            api.request('GET', '/api/art?title=' + encodeURIComponent(ev.title) +
+                '&kind=' + encodeURIComponent(ev.category || ''), null, function (data) {
+                artCache[key] = data && data.picture || '';
+                show();
+            });
+        }, 500);
     }
 
     function details(c, ch) {
         var badge = $('gBadge');
         setPic(ch, c && !c.kind ? c : null);
+        wantArt(ch, c && !c.kind ? c : null, false);
         badge.className = '';
         if (!ch) {
             $('gTitleText').textContent = 'Loading guide…';

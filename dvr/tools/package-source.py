@@ -3,7 +3,7 @@ import argparse,hashlib,io,json,re,tarfile,zipfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 ROOT_FILES=('README.md','BUILDING.md','INPUTS.json','PROJECT.json','LICENSE','.gitignore','.gitattributes')
-DIRECTORIES=('source','build','tools','tests','dependencies')
+DIRECTORIES=('source','build','tools','tests','dependencies','airplay','browser-video')
 SUFFIXES={'.cs','.py','.sh','.ps1','.ld','.c','.h','.in','.json','.md','.sha256','.tsv','.txt'}
 PRIVATE_PATHS=(re.compile(r'(?i)\b[A-Z]:[\\/]'),re.compile(r'(?i)(?:/Users/[A-Za-z0-9_.-]+/|/home/(?!hybroad/)[A-Za-z0-9_.-]+/)'),re.compile(r'(?i)\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_.-]+'))
 PRIVATE_MATERIAL=(re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----'),re.compile(r'ssh-ed25519 [A-Za-z0-9+/=]{40,}'),re.compile(r'(?i)\bbox[- ](?:one|1)\b'))
@@ -16,6 +16,16 @@ TVHEADEND_RECIPE_NAMES=('APKBUILD','tvheadend.initd','tvheadend.pre-install')
 THIRD_PARTY_NAMING_EXEMPT={
  'build/tvheadend/patches/0001-dvr-fix-use-after-free-when-purging-obsolete-autorec.patch':'f143d7bb841730293a5abe38f53cfff8ecaebda99411431003c4027c8c10c6d2',
  'build/tvheadend/patches/0003-dvr-fix-use-after-free-in-dvr_event_updated.patch':'e05561f3105cdf01501878639738f79579ae275fc0ce9a09f52500c048e0c9c4',
+}
+# Unchanged UxPlay files (airplay/daemon/uxplay-lib, see UPSTREAM.txt): log formats with a
+# number, a colon and an escaped newline look like drive paths, and an llhttp comment cites a
+# web standard whose name matches the naming rule. Exempt from those checks only while their
+# bytes match; reported separately.
+THIRD_PARTY_PATTERN_EXEMPT={
+ 'airplay/daemon/uxplay-lib/http_handlers.h':'21bbae9af656922c142c4301ca10c41d2c7b2fe4e0436bc87479fbdd69d41911',
+ 'airplay/daemon/uxplay-lib/raop_handlers.h':'4394ac1ed439eef02122874cbdb3cbf2cf171b31951a6aeb98e492da7832769a',
+ 'airplay/daemon/uxplay-lib/raop_rtp.c':'8556d3fb7093e8f25f6729c7eeec202286657d869a32d82affa0c50262e9c42e',
+ 'airplay/daemon/uxplay-lib/llhttp/llhttp.h':'044bf4adf449d2565cd25c845dee1fc23706b97b52113bc73f667b05e2bdfdfa',
 }
 NAMING_PATTERN=re.compile(r'(?i)(?<![a-z0-9_])'+re.escape(NAMING_TERMS[0])+r'(?![a-z0-9_])|'+re.escape(NAMING_TERMS[1]))
 
@@ -32,10 +42,10 @@ def entries(source):
    if path.name in ('mkindex','test-player-controls','test-manager') or path.name.startswith('test-muxes.txt'):continue
    tvheadend=relative.as_posix().startswith('build/tvheadend/')
    if directory=='build' and not tvheadend and relative.as_posix() not in ('build/build-arm.sh','build/build-rootfs.sh','build/arm-relocations.ld'):continue
-   if path.is_file() and not path.is_symlink() and (directory=='source' or path.suffix.lower() in SUFFIXES or (tvheadend and (path.suffix=='.patch' or path.name in TVHEADEND_RECIPE_NAMES))) and '__pycache__' not in relative.parts:files[relative.as_posix()]=path.read_bytes()
+   if path.is_file() and not path.is_symlink() and (directory=='source' or path.suffix.lower() in SUFFIXES or (directory=='airplay' and path.name.startswith('LICENSE')) or (tvheadend and (path.suffix=='.patch' or path.name in TVHEADEND_RECIPE_NAMES))) and '__pycache__' not in relative.parts:files[relative.as_posix()]=path.read_bytes()
  references=source/'docs/vendor-references.json'
  if references.is_file():files['docs/vendor-references.json']=references.read_bytes()
- for name in ('DESIGN.md','MAPPED-STREAM-PROTOTYPE.md','THEMES.md'):
+ for name in ('DESIGN.md','MAPPED-STREAM-PROTOTYPE.md','THEMES.md','WEB-SETTINGS.md'):
   document=source/'docs'/name
   if document.is_file():files['docs/'+name]=document.read_bytes()
  for path in sorted((source/'docs/themes').rglob('*')):
@@ -49,9 +59,12 @@ def audit(files,forbidden=()):
   if data.startswith((b'MZ',b'\x7fELF',b'PK\x03\x04',b'\x1f\x8b',b'\x89PNG')) or name.lower().endswith(('.zip','.gz','.img','.iso','.exe','.so','.ko')):errors.append(name+': binary or image not permitted');continue
   try:text=data.decode('utf-8-sig')
   except UnicodeDecodeError:errors.append(name+': non-text file');continue
-  if any(pattern.search(text) for pattern in PRIVATE_PATHS+PRIVATE_MATERIAL):errors.append(name+': absolute host path, private material or device-specific wording')
+  pinned=THIRD_PARTY_PATTERN_EXEMPT.get(name)==hashlib.sha256(data).hexdigest()
+  if any(pattern.search(text) for pattern in PRIVATE_PATHS)and pinned:upstream.append(name)
+  elif any(pattern.search(text) for pattern in PRIVATE_PATHS+PRIVATE_MATERIAL):errors.append(name+': absolute host path, private material or device-specific wording')
+  if any(pattern.search(text) for pattern in PRIVATE_MATERIAL)and pinned:errors.append(name+': private material or device-specific wording')
   if NAMING_PATTERN.search(text) or NAMING_PATTERN.search(name):
-   if THIRD_PARTY_NAMING_EXEMPT.get(name)==hashlib.sha256(data).hexdigest():upstream.append(name)
+   if THIRD_PARTY_NAMING_EXEMPT.get(name)==hashlib.sha256(data).hexdigest() or pinned:upstream.append(name)
    else:errors.append(name+': prohibited product/model name')
   if any(word.casefold() in text.casefold() for word in forbidden):errors.append(name+': forbidden identifying text')
  if errors:raise ValueError('Source privacy audit failed: '+'; '.join(errors))

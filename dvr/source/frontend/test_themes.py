@@ -39,6 +39,12 @@ for _folder in sorted(p for p in ASSETS.iterdir() if p.is_dir()):
 MENU = (HERE/'menu.html').read_text(encoding='utf-8-sig')
 GUIDE_CSS = (HERE/'guide.css').read_text(encoding='utf-8-sig')
 GUIDE_JS = (HERE/'guide.js').read_text(encoding='utf-8-sig')
+
+
+def tearDownModule():
+    PACK_DIR.cleanup()
+    IMPORTED_ASSETS.cleanup()
+
 # Pages the menu can show (frontend.Menu), for checking theme picture keys.
 MENU_PAGES = {'home', 'settings', 'live', 'guide', 'events', 'confirm', 'recordings', 'scheduled', 'setup',
               'device-info', 'network', 'net-iface', 'net-edit', 'wifi', 'updates', 'epg-settings',
@@ -489,6 +495,90 @@ class WebTests(twi.Base):
         self.assertEqual(self.upload(make_zip({'theme.json': theme_json()}))[0], 401)
         self.assertEqual(self.req('POST', '/api/themes/apply', {'id': 'sapphire'})[0], 401)
         self.assertEqual(self.store.current_id(), 'molten')
+
+    def test_selected_theme_styles_the_initial_web_page_and_public_assets(self):
+        self.store.install(make_zip({'theme.json':theme_json(tokens={'panel':'#112233', 'logo':'images/logo.png',
+            'background_image':'images/bg.png','font_regular':'Custom Font'}, fonts=[{'family':'Custom Font','file':'fonts/test.woff'}]),
+            'images/logo.png':b'LOGO','images/bg.png':b'BG','fonts/test.woff':b'FONT',
+            'theme.css':'#list { color: #123456; }', 'web.css':'.card { background-image:url(images/bg.png); }'}))
+        self.store.select('night')
+        status, state, reply = self.req('GET','/api/theme')
+        self.assertEqual(status,200)
+        self.assertEqual(state['key'],self.store.key())
+        self.assertIn('--phoenix-panel: #112233;',state['css'])
+        self.assertIn('--phoenix-font-regular: "Custom Font"',state['css'])
+        self.assertIn('font-display: swap',state['css'])
+        self.assertIn('/theme/images/bg.png?k='+state['key'],state['css'])
+        self.assertNotIn('#list',state['css'])
+        self.assertNotIn('.card',self.store.extra_css())
+        self.assertEqual(reply.getheader('Cache-Control'),'no-store')
+        status, page, reply = self.req('GET','/')
+        self.assertEqual(status,200)
+        self.assertIn(state['css'].encode(),page)
+        self.assertIn(('let currentThemeKey = "'+state['key']+'";').encode(),page)
+        self.assertIn(b'font-src \'self\'',reply.getheader('Content-Security-Policy').encode())
+        for path, data in (('/theme/images/logo.png',b'LOGO'),('/theme/images/bg.png',b'BG'),('/theme/fonts/test.woff',b'FONT')):
+            self.assertEqual(self.req('GET',path+'?k='+state['key'])[:2],(200,data))
+        for path in ('/theme/../theme.json','/theme/theme.json','/theme/web.css','/theme/missing.png'):
+            self.assertEqual(self.req('GET',path)[0],404)
+        self.assertEqual(self.req('GET','/api/recordings')[0],401)
+        self.assertEqual(self.req('GET','/api/theme',host='evil.example')[0],403)
+
+    def test_tv_selection_replacement_and_deletion_change_the_web_theme_key(self):
+        original = self.req('GET','/api/theme')[1]
+        self.c.menu.enter('themes');self.c.menu.command('DOWN');self.c.menu.command('OK')
+        selected = self.req('GET','/api/theme')[1]
+        self.assertEqual(selected['id'],'sapphire')
+        self.assertNotEqual(original['key'],selected['key'])
+        self.assertIn('--phoenix-panel: #101828;',selected['css'])
+        for colour in ('#123456','#234567'):
+            self.store.install(make_zip({'theme.json':theme_json(tokens={'panel':colour}), 'web.css':'.card { border-radius:2px; }'}))
+            self.store.select('night')
+            latest = self.req('GET','/api/theme')[1]
+            self.assertNotEqual(selected['key'],latest['key'])
+            selected = latest
+        self.store.delete('night')
+        reset = self.req('GET','/api/theme')[1]
+        self.assertEqual(reset['id'],'molten')
+        self.assertNotIn('border-radius:2px',reset['css'])
+
+    def test_all_builtins_supply_web_palettes_and_mythcenter_web_assets(self):
+        for theme_id in themes.ORDER:
+            self.store.select(theme_id)
+            state = self.req('GET','/api/theme')[1]
+            self.assertEqual(state['id'],theme_id)
+            self.assertIn('--phoenix-focus-mid:',state['css'])
+        self.assertIn('Droid Sans',state['css'])
+        self.assertIn('/theme/images/button_on.png?k=',state['css'])
+        self.assertIn('/theme/images/background.png?k=',state['css'])
+        self.assertNotIn('#list li',state['css'])
+
+    def test_web_css_is_validated_without_weakening_theme_rules(self):
+        for css in ('@import url(x.css);','a{background:url(http://example.com/x.png)}',
+                    'a{background:url(../outside.png)}','</style><script>bad</script>',b'\xff'):
+            with self.assertRaises(themes.ThemeError):
+                self.store.install(make_zip({'theme.json':theme_json(),'web.css':css}))
+
+    def test_theme_switch_during_render_cannot_stamp_old_css_with_the_new_key(self):
+        self.store.install(make_zip({'theme.json':theme_json(tokens={'panel':'#123456'})}))
+        self.store.select('night')
+        original = self.store.get
+        def change_while_reading(theme_id):
+            theme = original(theme_id)
+            self.store.choice.write_text(json.dumps({'theme':'sapphire'}))
+            return theme
+        with patch.object(self.store,'get',side_effect=change_while_reading):
+            old = self.store.web_state()
+        new = self.store.web_state()
+        self.assertTrue(old['key'].startswith('night.'))
+        self.assertIn('--phoenix-panel: #123456;',old['css'])
+        self.assertTrue(new['key'].startswith('sapphire.'))
+        self.assertIn('--phoenix-panel: #101828;',new['css'])
+
+    def test_unavailable_themes_leave_a_working_default_web_page(self):
+        self.c.themes = None
+        self.assertEqual(self.req('GET','/api/theme')[1]['id'],'molten')
+        self.assertIn(b'id="webTheme"',self.req('GET','/')[1])
 
     def test_list_upload_apply_and_delete(self):
         self.pair()

@@ -240,6 +240,38 @@ class ServerTests(Base):
             self.assertIsNone(self.req('GET', '/api/status')[1]['tuners'])
         self.assertFalse(status['tv']['standby'])
 
+    def test_live_transport_uses_pairing_and_queues_on_the_current_session(self):
+        self.assertEqual(self.req('POST', '/api/key', {'key':'MUTE'})[0], 401)
+        self.pair()
+        self.assertEqual(self.req('POST', '/api/key', {'key':'PLAY_PAUSE'})[0], 400)
+        self.c.web_watch('/stream/channel/' + CHANNEL + '?profile=pass', {'name':'News'})
+        for key in hf.WEB_TRANSPORT_KEYS:
+            self.assertTrue(self.req('POST', '/api/key', {'key':key})[1]['ok'])
+        self.assertEqual(self.c.web_transport, list(hf.WEB_TRANSPORT_KEYS))
+        self.assertEqual(self.c.remote_wait(0.01), [])
+        self.c.menu.viewing.save(hdmi_audio='dolby')
+        code, data, _ = self.req('POST', '/api/key', {'key':'MUTE'})
+        self.assertEqual(code, 400)
+        self.assertIn('Passthrough', data['message'])
+
+    def test_recording_transport_is_paired_and_accepts_all_controls_except_go_live(self):
+        self.assertEqual(self.req('POST', '/api/key', {'key': 'PLAY_PAUSE'})[0], 401)
+        self.pair()
+        local = ('/media/recordings/show.ts', '/media/index/show.nav')
+        with patch.object(hf, 'local_recording', return_value=local):
+            self.c.web_watch('/dvrfile/' + RECORDING, {})
+        keys = [k for k in hf.WEB_TRANSPORT_KEYS if k != 'LIVE']
+        for key in keys:
+            self.assertTrue(self.req('POST', '/api/key', {'key': key})[1]['ok'])
+        self.assertEqual(self.c.web_transport, keys)
+        self.assertEqual(self.c.remote_wait(0.01), [])
+        code, data, _ = self.req('POST', '/api/key', {'key': 'LIVE'})
+        self.assertEqual(code, 400)
+        self.assertIn('only during live TV', data['message'])
+        self.assertTrue(self.req('POST', '/api/key', {'key': 'STOP'})[1]['ok'])
+        self.assertEqual(self.c.web_transport, [])
+        self.assertEqual(self.req('POST', '/api/key', {'key': 'PLAY_PAUSE'})[0], 400)
+
     def test_record_and_watch_from_the_web(self):
         self.pair()
         self.api.event['start'] = int(time.time()) + 60
@@ -321,7 +353,7 @@ class PageTests(unittest.TestCase):
         import re
         names = set(re.findall(r"k\('([A-Z0-9_]+)'", web.PAGE)) - {'D'}   # digits are built as 'D' + n
         self.assertTrue(names)
-        self.assertLessEqual(names, set(hf.REMOTE_KEYS))
+        self.assertLessEqual(names, set(hf.REMOTE_KEYS + hf.WEB_TRANSPORT_KEYS))
 
 
 if __name__ == '__main__':

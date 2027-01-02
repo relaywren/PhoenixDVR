@@ -1,15 +1,15 @@
 {
   "format": 1,
-  "id": "phoenix-clean-boot-2026-12-31-build71",
+  "id": "phoenix-clean-boot-2027-01-02-build76",
   "rootfs_sha256": "9a69cf0b507d766f5bc4403c91ae7f77f4f49bdb1762022c3d650a8234bfac9b",
   "native": {
     "mkindex": "089cc01598e5d8e147fab01bfe4b000384858e30203a39a61337281e5a496e88",
-    "phoenix-player": "9c657f97461d8928600f311602cb5fca7a0924e7e908ba24c5ef086598e89633",
+    "phoenix-player": "f989ddffec7fdc382c2574aad09847eb384330807974d8d92ae2408381702289",
     "player-controls.so": "0895b70e0feb3abb238b368b47987a6b9d29fcbd4bda815956f529bfed265b3c",
     "player-status.so": "994148cd9679222538113f1ffb50d1c89fd267b65aea6a07c319864ed6a8b5b1",
     "player-livefile.so": "4a3c539b2c951c4cf223ea85c891faa509b0199c5abbdd14bdaed4f286c6e0d2",
-    "tuner-manager": "d64ce4289610afe9927cf148f5ea658c508e4563a36ef76f04276aec8fa5e789",
+    "tuner-manager": "2163917ed16152b37ce1d4d85305c1adc89465d911271b92cd5a5fbd4cfe7cae",
     "wifi-dma": "62b2d6b699b83fd6835f710a2afee2179bca3e172295972213496739b325a6a2"
   },
-  "system_payload_sha256": "8fa1b0c0000d61df05b379c210fff6b523730d90caf0e2fe179b7d3a12c182a6"
+  "system_payload_sha256": "dd4c0b00adb71fc2db0a2017ae482872fc5d2bf088250f45ebdafc1cdd21c786"
 }

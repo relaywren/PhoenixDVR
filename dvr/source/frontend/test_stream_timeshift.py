@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 
@@ -266,7 +267,17 @@ class BufferTests(unittest.TestCase):
 
     def test_repeated_live_forward_requests_never_select_the_writer_edge(self):
         self.live_seed()
-        with GrowingRelay(self.buffer,self.buffer.plan(target_ms=0)) as relay:
+        chunks = self.buffer.chunks
+        def committed_chunks(plan, stop):
+            # This test exercises seek headroom, not a persistent reader. Send
+            # real bootstrap/committed bytes and finish so every response can
+            # reach EOF and release its slot before the next request. A sleep
+            # after client close cannot guarantee server teardown on a live file.
+            with contextlib.closing(chunks(plan, stop)) as stream:
+                yield next(stream)
+                yield next(stream)
+        with patch.object(self.buffer, 'chunks', side_effect=committed_chunks), \
+             GrowingRelay(self.buffer,self.buffer.plan(target_ms=0)) as relay:
             for n in range(3):
                 with urllib.request.urlopen(relay.url+'?target=2147483647&from=0',timeout=2) as response:
                     fields=list(map(int,response.headers['X-Phoenix-Plan'].split()))
@@ -274,8 +285,7 @@ class BufferTests(unittest.TestCase):
                     self.assertLessEqual(fields[0],fields[5])
                     self.assertEqual(fields[6]-fields[5],LIVE_MARGIN_MS)
                     self.assertTrue(response.read(376))
-                # Wait for the closed replacement's server thread to release its slot.
-                time.sleep(.02)
+                    response.read()  # EOF follows the handler's slot release.
                 self.buffer.append(self.t.frame((9+n)*90000))
 
     def test_margin_survives_pts_wrap(self):

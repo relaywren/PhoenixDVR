@@ -43,6 +43,13 @@ stop)
   fi
   rm "$pidfile"
  fi
+ # AirPlay (started by the menu): its mirror side keeps a file on /data open.
+ for d in /proc/[0-9]*; do
+  c=$(tr '\000' ' ' < "$d/cmdline" 2>/dev/null) || continue
+  case "$c" in
+   /usr/local/sbin/phoenix-airplay\ *|*/opt/airplay/phoenix-mirror\ *) kill -TERM "${d#/proc/}" 2>/dev/null && echo "Stopped leftover AirPlay process ${d#/proc/}";;
+  esac
+ done
  if grep -F " $runtime/proc " /proc/mounts >/dev/null || grep -F " $runtime/dev/shm " /proc/mounts >/dev/null; then
   echo "NOTE: $runtime/proc or dev/shm is still mounted; check html-frontend.log before shutdown"
  fi

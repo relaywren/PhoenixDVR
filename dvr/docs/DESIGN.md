@@ -493,6 +493,23 @@ a feed keeps the current mode; a new installation stays on aerial EPG until the
 user enables XMLTV. Refresh intervals are 6, 12 or 24 hours (default 12), with a
 manual refresh action. Region discovery runs daily independently of imports.
 
+Web Settings also offers Custom URL beside EPG feed. A paired POST starts a single
+background load using the shared HTTP/HTTPS downloader and plain/gzip XMLTV
+parser. Only validated feeds replace the saved selection and populate the existing
+mapping selectors; loading also works with XMLTV disabled so users can map before
+enabling imports. The URL, mode, interval and mappings persist in the shared store.
+New URLs clear old assignments; the same URL preserves them. A concurrent TV
+settings change cancels the load's selection, and web EPG edits wait for the job.
+The UI polls only while loading, then restores the form and mapping choices.
+Feed errors are redacted rather than exposing query tokens.
+
+The channel catalogue carries a hash of the feed URL and accepts older untagged
+caches for installed-version compatibility. New readers hide a cache for another
+URL, and workers reject publication after a feed change. Downloads interrupted by
+a configuration change do not proceed to import the previous selection. The TV
+mapping page uses the same catalogue reader as the web. URL input is limited to
+2048 characters, with HTTP/HTTPS, valid ports and no embedded login or fragment.
+
 The Tvheadend supervisor owns a separate Python XMLTV worker, including shutdown
 and backend restart cleanup. It uses the existing local authenticated API and
 external XMLTV Unix socket, without restarting Tvheadend or interrupting tuners.
@@ -760,10 +777,32 @@ backup before writing pixels. It records successful image identity so a later
 owner-requested restoration persists across restarts. Picture failure cannot
 prevent backend startup. The PC Advanced page retains the original-image restore.
 
+## AirPlay screen mirroring (1 January 2027 development)
+
+`dvr/airplay/` adds two programs: phoenix-airplay, a static GPL-3 receiver around UxPlay's
+library (no NEXUS or vendor code), and phoenix-mirror, an NxClient program like
+phoenix-player that turns the received H.264 and AC-3 into a playpump stream on a host-mode
+STC paced by the phone's timestamps. They talk only over a Unix socket in the chroot's
+`/tmp`. The HTML menu runs them while Settings > AirPlay is on and closes its menu when a
+phone starts mirroring; phoenix-mirror itself stops phoenix-player, asks the tuner manager
+to release live decoding and gives it back afterwards. They ship in the optional system
+bundle with the daemon's complete source and third-party notices (`airplay/THIRD-PARTY.md`);
+see `airplay/README.md` for the build, settings, timing design and logs.
+
+Settings > AirPlay (TV) and the web Settings AirPlay section share viewing.json: on/off
+(off by default), a code on the TV for new phones, picture buffer (Low delay / Balanced /
+Smooth) and sound delay, plus Forget paired phones. The name is the setup hostname. A code
+is kept for one pairing across the phone's retries (UxPlay would otherwise forget it at the
+first attempt, which after one wrong code locked the phone out) until the phone is let in,
+90 s pass or three wrong codes are typed; the menu shows it over anything on screen.
+Paired phones are one line each (key, name, model) in
+`/mnt/recording-disk/phoenix-pvr/settings/airplay/clients`, read at every connection, so
+forgetting them needs no restart.
+
 ## Menu themes (30 December 2026 development)
 
 Settings > Themes on the TV and the TV themes section of the web interface's Settings
-tab choose how the TV menu looks. Built-in themes: Molten (the menu as written, and
+tab choose how the TV menu and web interface look. Built-in themes: Molten (the menu as written, and
 the default), Sapphire (Molten in blue), High Contrast (white on black and dark greys)
 are drawn in CSS. MythCenter is a theme pack with pictures: MythTV's MythCenter-wide
 backdrop, green glass selection bar, a picture per menu page and page icons in the
@@ -771,6 +810,23 @@ header, with Droid Sans (Apache 2.0). Its pictures come from MythCenter-wide, wh
 README says "the contents may be freely distributed and changed"; the pack keeps
 that README and a LICENSE note. The web page uploads a theme .zip, applies or deletes
 a theme and offers a starter theme.json.
+
+The web interface now renders the selected theme on its first response and polls a
+lightweight /api/theme snapshot every two seconds, including before pairing and
+when returning from a hidden tab. The key and rendered theme come from one snapshot
+so a concurrent selection cannot stamp old CSS with the new key. CSS variables map
+every web panel/button/guide role to the shared palette; uploaded fonts, background
+and logo use revision-stamped local assets. Applying a theme updates the stylesheet,
+logo, browser colour and current-theme indicators without rebuilding the page or
+clearing input. Out-of-order polls cannot restore an older selection.
+
+TV theme.css and optional web.css are independent. Both are validated with the same
+local-asset/UTF-8/size checks; the web CSP permits local fonts only. Public theme
+appearance/assets support the pairing page, while guide/recording/control endpoints
+keep their existing pairing checks. Missing/broken theme support falls back to the
+default appearance. MythCenter 1.1 includes its web companion; built-in Sapphire and
+High Contrast include web-specific logo/contrast rules. Replacing or deleting an
+active theme refreshes web assets or resets the appearance without a page reload.
 
 Theme packs: a theme with pictures is binary, so its source folder and built .zip live
 in `dvr/assets/themes/` (outside `source/`, which the public source export keeps
@@ -841,6 +897,13 @@ addresses, uptime, disk, tuners and signal, streams in use, Open Tvheadend, pair
 devices, and "How to watch shows on this device": store links for TVHClient, TVHPlayer
 and VLC chosen for the phone or computer, plus the all-channel VLC playlist).
 
+The Settings page uses native expanding sections, with open sections remembered
+while navigating or applying a theme. New sections load independently on demand;
+a failed backend does not hide the other settings. Paired devices can change the
+same channel, EPG, viewing, network, recording-default and audio settings as the
+TV. Direct settings calls do not navigate the television's menu. See
+[Web settings](WEB-SETTINGS.md) for the reviewed menu coverage and checks.
+
 Remote streaming controls are enabled in current source with
 `REMOTE_STREAMING = true`: Watch in VLC links, app-store links and the channel
 playlist are shown in build68. Phone/computer playback acceptance remains pending.
@@ -871,6 +934,43 @@ playback). Play on TV uses `Controller.web_watch` (channel change while watching
 live, otherwise as if chosen in the menu); deleting a recording playing or queued
 to play on the TV is refused.
 
+Live TV transport buttons use a separate bounded, session-owned controller queue:
+combined Play/Pause, Rewind, Fast Forward, 30-second skips, Go Live, Volume +/- and
+Mute. The paired web page serializes HTTP sends without retrying toggles. The live
+runner dispatches one command per loop using current decoder ownership, keeping
+later input through startup, freeze and mapped-player handover. Direct-live forward
+actions stay at live; backward navigation carries its target/speed into the buffer.
+Mapped playback uses the native session key file. Play/Pause restores normal speed
+after a scan. Go Live resumes direct-live decoding. Buffer boundaries and the safe
+live reserve remain enforced by the existing mapper/player.
+
+Volume commands use logical actions rather than learned IR words. Direct and frozen
+live post /decode/volume/up, /down or /mute to the tuner manager; its decoder worker
+applies and acknowledges each change. Unclaimed timed-out commands are cancelled;
+an in-flight SDK call cannot acknowledge or be overwritten by a newer request.
+Mapped playback applies volume through the session key file, including over menus.
+Both paths retain the shared level/mute state, freeze/menu muting and HDMI
+passthrough policy. Failed gain changes preserve the previous saved state.
+Menu/Guide discard pending web navigation; channel changes, playback replacement,
+standby and session cleanup discard pending session commands. Playback controls
+are refused while a TV menu is open, with volume/mute still available when a native
+decoder is active. External VLC streams retain their existing controls.
+The web remote refreshes playback state, scan speed, volume/mute and notices every
+two seconds. The native player must advertise `web-remote-v1` alongside the existing
+mapped/menu features; older players are refused before a buffered handover.
+
+Recording playback also receives a session-owned command/focus file. The runner
+probes `live-menu-focus-v1 web-remote-v1`, passes the file paths only in that
+recording player's launch environment, and retires them after the player stops,
+including failed launches and growing-index failures. Ordered web commands wait
+during startup; Stop, replacement and cleanup discard them. Completed and growing
+local recordings use the native player's existing play/pause, speed ladder,
+30-second skips (paused scrub followed by Play commits the target), volume and
+mute. The web status reads that player's pause/rate/volume state. Go live is
+refused and its button disabled for recordings. HTTP fallback without a local
+index reports seeking unavailable; an old/vendor player continues to play with
+its physical controls and reports web transport unavailable.
+
 Security: a device pairs once with a six-digit code shown on the TV (two minutes,
 five tries, not in standby). It then holds a 256-bit token in an HttpOnly,
 SameSite=Strict cookie; `settings/web-devices.json` (0600) stores only SHA-256
@@ -879,6 +979,39 @@ rebinding). POSTs need `X-Phoenix: 1` and a matching Origin. VLC playlist, strea
 download and logo links accept a per-device HMAC media key (`?k=`) instead of the
 cookie; forgetting the device on the Settings page revokes both. Streams pass through
 Tvheadend with the menu's login and are subject to its stream limit.
+
+## Web browsing, pictures and browser playback (1 January 2027 development)
+
+Branch `web-browse`. The guide grid, channel list, search and On now share two
+filters: programme type and favourite channels. `guide.programme_kind` sets each
+event's type from the broadcast content genre (movie, news, sport, children),
+otherwise series when an episode number, episode title or series link is present,
+otherwise movie when 75 minutes or longer. Favourite channels are shared by every
+paired device (`settings/web-favourites.json`) and are starred on On now or in a
+programme's details; the TV menu is unchanged.
+
+Recordings open grouped by show (one card per title, newest first inside), with
+a Newest first view and the free disk space. Browser resume positions are kept in
+`settings/web-positions.json` (not the first minute or last two minutes, at most
+2000), shown as a bar and offered when Watch here opens a recording again.
+
+Programme pictures are optional. With the household's own TMDB key (API key or
+read access token, in `settings/web-artwork.json`, mode 0600) the box searches TMDB
+by programme title (news and sport are skipped), caches answers for 60 days (misses
+for 7) and pictures under `phoenix-pvr/cache/artwork`, and serves them itself, so
+the page's `img-src 'self'` policy stands. The page credits TMDB as its terms ask.
+
+Watch here plays in the page through `/media/web/...mp4`; see
+`docs/BROWSER-VIDEO.md` for codecs, limits, the hardware encoder evidence and the
+box checks. Settings > Watching in the browser chooses off, H.264 only (default)
+or H.264 plus software conversion of SD MPEG-2. The page's content policy adds
+`media-src 'self'`.
+
+The TV guide borrows TMDB pictures from the web interface: `html_frontend.py` keeps the
+running `WebServer` as `controller.web`, `/api/art?title=&kind=` returns its backdrop or
+poster as `/art/img/<sha1>.<ext>`, and `guide.js` asks once the cursor rests for half a
+second, only for programmes without a working guide still. Guide window events carry
+the programme type as `category`; `kind` is reserved in `guide.js` for filler cells.
 
 ## Physical-box feedback after build59
 

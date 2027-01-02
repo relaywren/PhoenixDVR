@@ -19,6 +19,22 @@ def elf(debug=False):
  return bytes(b)
 
 class HygieneTests(unittest.TestCase):
+ def test_reviewed_airplay_diagnostics_are_exact_and_do_not_hide_authored_text_or_debug(self):
+  literal=audit.NAMING_TERMS[0].lower()+b' failed'
+  with tempfile.TemporaryDirectory() as d:
+   path=Path(d)/'phoenix-airplay'
+   for header in (elf(),elf(True)):
+    raw=header+literal+b'\0';path.write_bytes(raw)
+    with patch.object(audit,'AIRPLAY_REVIEWED_TEXT',{hashlib.sha256(raw).hexdigest():(literal,)}):
+     result=audit.verify([path])
+     self.assertEqual(result['passed'],header==elf())
+     self.assertEqual(len(result['upstream_naming_matches']),1)
+    changed=raw+b'authored '+audit.NAMING_TERMS[0]+b'\0';path.write_bytes(changed)
+    with patch.object(audit,'AIRPLAY_REVIEWED_TEXT',{hashlib.sha256(changed).hexdigest():(literal,)}):
+     self.assertFalse(audit.verify([path])['passed'])
+    path.write_bytes(raw+b'changed')
+    with patch.object(audit,'AIRPLAY_REVIEWED_TEXT',{hashlib.sha256(raw).hexdigest():(literal,)}):
+     self.assertFalse(audit.verify([path])['passed'])
  def test_non_utc_timestamps_in_ascii_and_wide_binaries_are_rejected(self):
   for header in (pe(),elf()):
    for stamp in ('2001-02-03T04:05:06+1100','2001-02-03T04:05:06+11:00','2001-02-03 04:05:06.123-0530'):

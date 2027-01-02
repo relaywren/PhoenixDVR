@@ -1,5 +1,28 @@
 # Building Phoenix DVR
 
+Web settings changes require `test_web_settings`, the shared settings suites and
+`test_web_layout.js`; run the full device-independent Python suite on Linux.
+See `docs/WEB-SETTINGS.md` for reviewed TV-menu coverage and browser/device checks.
+Keep phoenix-web.py and html_frontend.py synchronized into the installer runtime
+and refresh its checksums before assembly. These settings changes do not alter
+native player or tuner binaries.
+
+Web browsing changes (guide filters, favourites, grouped recordings, resume, TMDB
+pictures, Watch here) require `test_web_browse`, `test_web_interface` and
+`test_web_layout.js`; synchronize `guide.py` and `phoenix-web.py` into the installer
+runtime. Box checks are listed in `docs/BROWSER-VIDEO.md`.
+Build `browser-video/build.sh` and pass its output as `--browser-video` to
+`tools/package-system.py`. Run `test_browser_video_package.py` for the complete
+command/source group, static ARM receipts and executable update modes. Ship the
+pinned x264 source archive with FFmpeg and musl source beside the release.
+
+Custom XMLTV feeds require `test_custom_xmltv`, `test_xmltv`, `test_web_settings`
+and `test_web_layout.js`. Verify asynchronous success/failure, plain and gzip
+responses, redirect handling, persisted URLs/mappings, same-URL reloads, preset
+switching, and stale-download protection. Exercise Custom URL / Load feed and
+manual mapping in desktop and phone browsers. Synchronize `xmltv.py` and
+`epg_settings.py` as well as `phoenix-web.py` into the installer runtime.
+
 ## Required fresh-install preparation checks
 
 Before preparing a release, run `python3 -B -m unittest discover -s tests -p
@@ -46,6 +69,38 @@ file completion. An older private player must not be paired with this source.
 FF/RW provide continuous muted frame-preview scans at 2x/5x/10x/20x/50x/80x;
 Play returns to normal speed. This is not full-motion reverse. Test cadence on
 hardware, both range boundaries, and the LIVE indicator at the safe live point.
+
+Web live controls require a fresh matching player (`web-remote-v1`) and tuner manager,
+plus html_frontend.py and phoenix-web.py. The Remote page has combined Play/Pause,
+FF/RW, 30-second skips, Go Live and logical Volume +/- / Mute. Run test_web_transport,
+test_web_interface, test_mapped_live and the JavaScript remote/layout suites, then
+the complete Linux and native build gates. Native mocks cover the session key parser,
+scan ladder, menu volume, failed gain rollback, worker-only direct-live volume and
+HTTP acknowledgement/cancellation. Physical acceptance must cover rapid repeated
+buttons during first handover, both buffer edges, Go Live from pause/scan, menus,
+channel changes, freeze/mapped volume handover and PCM versus Dolby Passthrough.
+Host tests and ARM linking do not establish actual picture/audio acceptance.
+
+Web recording transport uses the existing `web-remote-v1` and
+`live-menu-focus-v1` player command files for completed and growing recordings.
+Run `test_recording_web_transport`, `test_web_interface`, `test_html_frontend`,
+`test_mapped_live`, and `test_web_layout.js`, then the full Linux Python suite and
+the host `test_phoenix_player.c` harness. No production native code changes are
+required for this wiring. The runner probes features, passes session-specific
+command/focus files only during that launch and removes them after player stop.
+Physical acceptance should cover repeated play/pause, FF/RW, paused scrub plus
+Play, skips at both ends, PCM volume/mute, Dolby refusal, still-recording files,
+Stop and replacement playback. A stream fallback without a local index reports
+seeking unavailable; Go live remains limited to Live TV. Host tests do not verify
+the actual television picture or sound.
+
+Web themes share the selected TV theme's tokens/assets and optionally load its
+web.css companion. Run test_themes and test_web_layout after theme changes; verify
+initial page styling, TV/web selection, active replacement/deletion, asynchronous
+refresh without losing forms, and local font/image requests. Rebuild the MythCenter
+theme pack and system bundle when its companion changes. The complete-payload
+preparation gate must stage that exact updated pack. Python/CSS-only theme changes
+may reuse the native bundle only after its current source/output locks match.
 
 Near-live seek regressions cover initial Left/Rewind intent, startup playing versus
 an actual resume, in-flight seeks, bounded handover input and channel cancellation
@@ -572,6 +627,33 @@ account. Repository package versions can change, so a rebuilt image is not
 promised to match the imported image byte-for-byte. Review its package list,
 verify it and update the corresponding hash in `INPUTS.json` deliberately before
 packaging. Apply the same process to a changed icon payload.
+
+## AirPlay screen mirroring
+
+Build on Debian/Ubuntu with the ARM cross toolchain (see `airplay/README.md`):
+
+```sh
+sh airplay/build-deps.sh /root/airplay-deps     # once; every download is SHA-256 pinned
+DEPS=/root/airplay-deps VENDOR_RUNTIME="$PWD/inputs/vendor-runtime" OUT_DIR="$PWD/dist/airplay" sh airplay/build.sh
+```
+
+It runs the mirror's host tests, checks the daemon is static with no NEXUS code, ARM-verifies
+phoenix-mirror and writes `dist/airplay/airplay-source-lock.json`. Add it to the system bundle
+with `tools/package-system.py ... --airplay dist/airplay`; the packager refuses outputs whose
+lock differs from the source and adds the daemon's GPL source archive
+(`phoenix-airplay-source.tar.gz`, with `airplay/THIRD-PARTY.md` listing every component,
+licence, source URL and SHA-256). For a release, also copy the four archives that
+build-deps.sh downloaded (`/root/airplay-deps/dl/`: musl, OpenSSL, libplist, FFmpeg) into
+the release folder next to the source package. Host checks:
+`python3 -B -m unittest test_airplay_mirror test_web_settings` in `source/frontend`,
+`tests/test_system_payload.py`, `node test_web_layout.js` and `node test_menu_volume.js`;
+`sh airplay/daemon/host-build.sh OUT` then `python3 airplay/daemon/host-pin-test.py OUT`
+checks code pairing with a real SRP client.
+
+The Windows installer's runtime copies (`windows-setup/runtime/`) of the frontend files,
+`prepare.py` and `phoenix-web.py` are kept in sync with `dvr/source`; a fresh install gets
+AirPlay once the release's system bundle, pinned in `windows-setup/runtime/MANIFEST.json`,
+is built with `--airplay`.
 
 ## Patched Tvheadend package
 

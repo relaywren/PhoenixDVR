@@ -327,12 +327,14 @@ class UpdateSettings:
                 self.set('error', 'Update preparation was interrupted. Check for updates and download again.')
                 return
         messages = {'ready': 'Signature verified. Ready to install Phoenix ' + self.target + '.',
-                    'confirmed': 'Phoenix ' + self.target + ' is installed and running.',
                     'rolled-back': 'The previous Phoenix version has been restored.',
                     'staging': 'Preparing the verified update. Phoenix stays running.',
                     'stage-queued': 'Preparing the verified update. Phoenix stays running.',
                     'apply-queued': 'Installing update. Phoenix will restart; keep power connected.',
                     'rollback-queued': 'Restoring the previous version. Phoenix will restart.'}
+        if phase == 'confirmed':
+            # A later PC-installed update can leave this older transaction on disk.
+            messages[phase] = 'Phoenix ' + installed_version() + ' is installed and running.'
         self.set(phase, result.get('health') or messages.get(phase, 'Installing update. Phoenix will restart; keep power connected.'))
         self.tracking = phase not in ('ready', 'confirmed', 'rolled-back')
 

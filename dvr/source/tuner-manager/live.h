@@ -46,6 +46,8 @@ static atomic_int live_frozen;      /* picture frozen now */
 static atomic_uint live_shown_pts;  /* PTS on screen at the last freeze or stop, 0 unknown */
 static atomic_int live_hold_want, live_picture_held;
 static atomic_uint live_surface_id;
+/* The HTTP thread posts one command; only the decoder worker touches SDK state. */
+static atomic_int live_volume_command, live_volume_result;
 
 struct live_av { unsigned vpid, vcodec, apid, acodec, arank, pcr; int found; };
 
@@ -250,13 +252,8 @@ static int live_volume_apply(struct live_dec *d) {
     return rc;
 }
 
-static void live_volume_key(struct live_dec *d, U code) {
-    int dir;
-    if (!code || !d->audio || !d->astarted || d->audio_mode != NxClient_AudioOutputMode_ePcm) return;
-    if (code == d->volume_keys[0]) dir = 1;
-    else if (code == d->volume_keys[1]) dir = -1;
-    else if (code == d->volume_keys[2]) dir = 0;
-    else return;
+static int live_volume_change(struct live_dec *d, int dir) {
+    if (!d->audio || !d->astarted || d->audio_mode != NxClient_AudioOutputMode_ePcm) return -1;
     int before = d->volume, was_muted = d->muted;
     if (!dir) d->muted = !d->muted;
     else {
@@ -276,6 +273,14 @@ static void live_volume_key(struct live_dec *d, U code) {
         live_volume_publish(d);
     }
     fprintf(stderr, "LIVE_VOLUME LEVEL=%d MUTE=%d RC=%d\n", d->volume, d->muted, rc);
+    return rc;
+}
+
+static void live_volume_key(struct live_dec *d, U code) {
+    if (!code) return;
+    if (code == d->volume_keys[0]) live_volume_change(d, 1);
+    else if (code == d->volume_keys[1]) live_volume_change(d, -1);
+    else if (code == d->volume_keys[2]) live_volume_change(d, 0);
 }
 
 static void live_volume_poll(struct live_dec *d) {
@@ -300,6 +305,12 @@ static void live_volume_poll(struct live_dec *d) {
             fprintf(stderr, "LIVE_IR CODE=%08x\n", code);
             live_volume_key(d, code);
         }
+    }
+    int command = atomic_load(&live_volume_command);
+    if (command >= 1 && command <= 3 && atomic_compare_exchange_strong(&live_volume_command, &command, -command)) {
+        int rc = live_volume_change(d, command == 1 ? 1 : command == 2 ? -1 : 0);
+        atomic_store(&live_volume_result, rc ? -1 : 1);
+        atomic_store(&live_volume_command, 0);
     }
     if (tick() != d->volume_published) live_volume_publish(d);
 }
@@ -377,6 +388,8 @@ static void live_stop_picture(struct live_dec *d, int hold) {
     atomic_store(&live_freeze_want, 0);
     atomic_store(&live_frozen, 0);
     atomic_store(&live_decoding, 0);
+    atomic_store(&live_volume_command, 0);
+    atomic_store(&live_volume_result, -1);
     fprintf(stderr, "LIVE_DECODE_STOPPED PTS=%u HELD=%d SURFACE=%u\n", atomic_load(&live_shown_pts),
             atomic_load(&live_picture_held),atomic_load(&live_surface_id));
 }
@@ -499,5 +512,26 @@ static void live_freeze_request(int fd, int want) {
     int n = snprintf(b, sizeof b, "{\"decoding\":%d,\"frozen\":%d,\"pts\":%u}\n", atomic_load(&live_decoding),
                      frozen, frozen ? atomic_load(&live_shown_pts) : 0u);
     reply(fd, 200, "application/json", b, (size_t)n);
+    close(fd);
+}
+
+static void live_volume_request(int fd, int command) {
+    int ok = 0;
+    int idle = 0;
+    /* Reserve before clearing the acknowledgement. A slow, already claimed SDK
+     * call keeps its negative command until completion and cannot acknowledge a
+     * later HTTP request. 4 is a reservation, never a worker command. */
+    if (atomic_load(&live_decoding) && atomic_load(&live_want) &&
+        atomic_compare_exchange_strong(&live_volume_command, &idle, 4)) {
+        atomic_store(&live_volume_result, 0);
+        atomic_store(&live_volume_command, command);
+        for (int i = 0; i < 60 && !stopping && !atomic_load(&live_volume_result) &&
+             atomic_load(&live_decoding); i++) pause_ms(50);
+        ok = atomic_load(&live_volume_result) == 1;
+        atomic_compare_exchange_strong(&live_volume_command, &command, 0);
+        /* Cancel only unclaimed work; an in-flight SDK call cannot be replayed. */
+    }
+    const char *body = ok ? "{\"ok\":true}\n" : "{\"ok\":false}\n";
+    reply(fd, 200, "application/json", body, strlen(body));
     close(fd);
 }

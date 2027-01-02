@@ -37,3 +37,4 @@ phoenix-release-keys/
 *private*key*.json
 *.pem
 *.key
+source/encoder-probe/encoder-probe

@@ -21,7 +21,9 @@ and the DVR source's `tests/test_system_payload.py`, then the full final-source
 suites and boot-cache gates. Changes to bundle producers and validators must be
 covered together. These host checks do not claim a physical installation test.
 
-Build71 fixes preparation of theme-containing system bundles and retains
+Build74 includes AirPlay, expandable web settings, recording controls and custom
+XMLTV URLs. The system bundle includes AirPlay and its corresponding source.
+It retains build72 web live-TV controls and matching native components. It retains build71 preparation corrections,
 the RAM bootstrap correction and bottom scroll spacing. Prepare the USB again
 with the matching installer and payload.
 
@@ -31,7 +33,7 @@ bundled build labels. The binary hygiene gate rejects non-UTC ISO timestamps in
 ELF/PE data, including wide strings, alongside its existing debug/path checks.
 Run `test_distribution.py` and `test_release_hygiene.py` after gate changes.
 
-The build71 test installer retains the classic formatting restored by build51-classic1. Magnified
+The build76 test installer retains the classic formatting restored by build51-classic1. Magnified
 view and the custom DPI/scaling layout remain removed.
 Run the normal C# build checks and inspect `--screenshot-update <output.png>`
 and `--screenshot-connect <output.png>`, with `--advanced` where appropriate.
@@ -67,7 +69,7 @@ The approved direct-Ethernet diagram is embedded losslessly in
 `src/ConnectionDiagram.cs`, like the existing logo, so source-only exports can
 reproduce it without external artwork files. It appears only on the default
 Connect your DVR page.
-The build71 test installer contains matching build71 DVR runtime/signed
+The build76 test installer contains matching build76 DVR runtime/signed
 update metadata, plus the tested drive-selection, XFS formatting and read-only
 unmount flow. The owner confirmed physical drive formatting succeeds.
 Visible UI names are version independent. Package validation still pins the

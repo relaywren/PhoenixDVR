@@ -196,10 +196,10 @@ def _check_meta(meta, files):
     return out
 
 
-def _builtin(name, description, tokens, css=''):
+def _builtin(name, description, tokens, css='', web_css=''):
     return {'name': name, 'author': 'Phoenix', 'version': '1.0', 'licence': 'Part of Phoenix',
             'description': description, 'tokens': tokens, 'fonts': [], 'css': css, 'builtin': True,
-            'pages': {}, 'titles': {}}
+            'pages': {}, 'titles': {}, 'web_css': web_css}
 
 
 # Built-in themes. Molten is the menu as written. Sapphire and High Contrast are drawn in
@@ -214,7 +214,8 @@ BUILTIN = {
         'line': '#253244', 'spinner': '#34465e',
         'focus_start': '#0b3fb8', 'focus_mid': '#1f6fe8', 'focus_end': '#5fb4f5',
         'focus_text': '#f5faff', 'focus_shadow': '#001030', 'accent': '#3fa0f0',
-    }, css='#brand img, #bootLogo { -webkit-filter: hue-rotate(190deg) saturate(1.2); filter: hue-rotate(190deg) saturate(1.2); }\n'),
+    }, css='#brand img, #bootLogo { -webkit-filter: hue-rotate(190deg) saturate(1.2); filter: hue-rotate(190deg) saturate(1.2); }\n',
+       web_css='#webLogo, #pairLogo { filter: hue-rotate(190deg) saturate(1.2); }\n'),
     'high-contrast': _builtin('High Contrast', 'White on black and dark greys, with a white selection bar.', {
         'header': '#262626', 'panel': '#1a1a1a', 'panel_dim': '#0d0d0d', 'panel_now': '#2a2a2a',
         'popup': '#1f1f1f', 'popup_border': '#ffffff',
@@ -228,7 +229,9 @@ BUILTIN = {
             '#list li.sel, .gCell.sel { text-shadow: none; }\n'
             '#scheduleTabs span.active { color: #000000; }\n'
             '#setupChoices div.selected { color: #000000; }\n'
-            '#osdTarget { border-color: #000000; }\n')),
+            '#osdTarget { border-color: #000000; }\n'),
+       web_css=('#webLogo, #pairLogo { filter: grayscale(1) brightness(1.5); }\n'
+                '.btn.hot, .pad .ok, .epg-event:hover, .epg-event:focus-visible { text-shadow: none; }\n')),
 }
 ORDER = ('molten', 'sapphire', 'high-contrast', 'mythcenter')   # built-ins first, in this order
 
@@ -278,11 +281,12 @@ def unpack(raw, reserved=()):
     except (UnicodeDecodeError, ValueError):
         raise ThemeError('theme.json is not valid JSON.') from None
     clean = _check_meta(meta, files)
-    if 'theme.css' in files:
-        try:
-            sanitise_css(files['theme.css'].decode('utf-8-sig'))
-        except UnicodeDecodeError:
-            raise ThemeError('theme.css must be UTF-8 text.') from None
+    for name in ('theme.css', 'web.css'):
+        if name in files:
+            try:
+                sanitise_css(files[name].decode('utf-8-sig'))
+            except UnicodeDecodeError:
+                raise ThemeError(name + ' must be UTF-8 text.') from None
     theme_id = str(meta.get('id') or re.sub(r'[^a-z0-9]+', '-', clean['name'].lower()).strip('-'))[:32]
     if not THEME_ID.match(theme_id):
         raise ThemeError('The theme needs an "id" of lower-case letters, digits and dashes.')
@@ -320,6 +324,7 @@ class ThemeStore:
         css = files.get('theme.css', b'').decode('utf-8-sig')
         theme = dict(meta, css=sanitise_css(css) if css else '', builtin=True, files=files,
                      preview='preview.png' in files)
+        theme['web_css'] = sanitise_css(files.get('web.css', b'').decode('utf-8-sig'))
         with self.lock:
             self._loaded[path] = (signature, theme)
         return theme
@@ -339,6 +344,8 @@ class ThemeStore:
         theme = _check_meta(meta, files)
         css = folder/'theme.css'
         theme['css'] = sanitise_css(css.read_text(encoding='utf-8-sig')) if css.is_file() else ''
+        web = folder/'web.css'
+        theme['web_css'] = sanitise_css(web.read_text(encoding='utf-8-sig')) if web.is_file() else ''
         theme.update(builtin=False, folder=folder, preview=(folder/'preview.png').is_file())
         return theme
 
@@ -391,15 +398,19 @@ class ThemeStore:
 
     def current(self):
         """The chosen theme; Molten if it is missing or broken."""
+        return self._current_snapshot()[2]
+
+    def _current_snapshot(self):
+        """Keep the identity/signature paired with the exact theme being rendered."""
         theme_id = self.current_id()
         signature = self._signature(theme_id)
         with self.lock:
             if self._cache and self._cache[:2] == (theme_id, signature):
-                return self._cache[2]
+                return self._cache
         theme = self.get(theme_id) or self.get(DEFAULT)
         with self.lock:
             self._cache = (theme_id, signature, theme)
-        return theme
+        return theme_id, signature, theme
 
     def _signature(self, theme_id):
         if theme_id in BUILTIN:
@@ -511,6 +522,7 @@ class ThemeStore:
             name = _check_path(name)
         except ThemeError:
             return None
+
         kind = TYPES.get(PurePosixPath(name).suffix.lower())
         if kind is None or name.endswith(('.json', '.css', '.txt', '.md')):
             return None
@@ -523,6 +535,35 @@ class ThemeStore:
             return (theme['folder']/name).read_bytes(), kind
         except OSError:
             return None
+
+    def web_state(self):
+        """Shared tokens/assets and web-only rules; TV layout CSS stays on the TV."""
+        theme_id, signature, theme = self._current_snapshot()
+        key = theme_id + '.' + format(zlib.crc32(signature.encode()), 'x')
+        tokens = theme['tokens']
+        colours = {role: tokens.get(role, value) for role, (value, _) in ROLES.items()}
+        out = [':root {\n']
+        out += ['  --phoenix-%s: %s;\n' % (role.replace('_', '-'), value)
+                for role, value in colours.items()]
+        out.append('  --phoenix-focus-shadow-rgb: %d,%d,%d;\n' % _hex_rgb(colours['focus_shadow']))
+        out.append('  --phoenix-popup-rgb: %d,%d,%d;\n' % _hex_rgb(colours['popup']))
+        for role, original in FONT_ROLES.items():
+            family = tokens.get(role)
+            value = '"%s", system-ui, sans-serif' % family if family and family != original else 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
+            out.append('  --phoenix-%s: %s;\n' % (role.replace('_', '-'), value))
+        out.append('}\n')
+        for font in theme.get('fonts', []):
+            out.append('@font-face { font-family: "%s"; src: url("/theme/%s"); font-display: swap; }\n' % (font['family'], font['file']))
+        image = tokens.get('background_image')
+        if image:
+            out.append('body { background-image: url("/theme/%s"); background-size: cover; '
+                       'background-position: center; background-attachment: fixed; }\n' % image)
+        out.append(theme.get('web_css', ''))
+        # The same asset names in a replacement theme must load new bytes.
+        css = CSS_URL.sub(lambda m: 'url("%s?k=%s")' % (m.group(2), key), ''.join(out))
+        logo = '/theme/' + tokens['logo'] + '?k=' + key if tokens.get('logo') else '/phoenix.png'
+        return {'key': key, 'id': theme['id'], 'name': theme['name'], 'css': css,
+                'logo': logo, 'color': colours['panel_dim']}
 
     def preview(self, theme_id):
         theme = self.get(theme_id)

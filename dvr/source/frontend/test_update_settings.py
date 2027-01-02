@@ -335,6 +335,17 @@ class MenuTests(unittest.TestCase):
         self.assertFalse(restored.tracking)
         self.assertTrue(restored.rollback_available)
 
+    def test_confirmed_old_session_reports_installed_build_not_transaction_target(self):
+        self.settings.remember('a'*32, '2026.12.31-build71')
+        restored = us.UpdateSettings(self.path, self.github, self.device)
+        self.device.run.return_value = {'phase': 'confirmed'}
+        with patch.object(us, 'installed_version', return_value='2027.01.01-build74'):
+            restored.poll()
+        self.assertEqual(restored.message, 'Phoenix 2027.01.01-build74 is installed and running.')
+        self.assertEqual(restored.target, '2026.12.31-build71')
+        self.assertTrue(restored.rollback_available)
+        self.assertFalse(restored.tracking)
+
     def test_interrupted_staging_and_worker_failure_are_reported(self):
         self.settings.session = 'a'*32
         for state in ({'phase': 'staging', 'boot_id': 'old-boot', 'updated': time.time()},

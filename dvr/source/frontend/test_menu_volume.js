@@ -119,4 +119,17 @@ assert.equal(element('subtitleText').children[0].textContent, '<em>Literal capti
 state.playing.subtitles = false;
 poll();
 assert.equal(element('subtitleText').children.length, 0);
+// AirPlay pairing code: shown over live TV with no menu, over a menu, and gone once cleared.
+state.overlay = false; delete state.airplay_pin;
+poll();
+assert.equal(element('airplayPin').className, '', 'pin step 1');
+state.airplay_pin = '4821'; poll();
+assert.equal(element('airplayPin').className, 'show', 'pin step 2');
+assert.equal(element('airplayPinCode').textContent, '4821');
+state.overlay = true; state.revision++; poll();
+assert.equal(element('airplayPin').className, 'show', 'pin step 3');
+state.playback = false; state.revision++; poll();
+assert.equal(element('airplayPin').className, 'show', 'pin step 4');
+delete state.airplay_pin; intervals.find(i => i.delay === 3000).cb();   // menu without playback: 3 s poll
+assert.equal(element('airplayPin').className, '', 'pin step 5');
 console.log('Caption casing/line breaks and description-only Info panel passed.');

@@ -1,8 +1,10 @@
 import copy
 import gzip
 import json
+import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -79,6 +81,62 @@ class XMLTVTests(unittest.TestCase):
             tree, channels = xmltv.parse_feed(data)
             self.assertEqual(channels['one'], ['Channel One'])
             self.assertEqual(len(tree.findall('programme')), 2)
+
+    def test_catalogue_is_bound_to_the_selected_url_and_keeps_tokens_out_of_the_cache(self):
+        address = 'https://guide.example/custom.xml?token=private-test-token'
+        self.store.save(dict(self.store.config(), url=address))
+        self.assertTrue(self.store.cache_catalogue(address, {'one':['Channel One']}))
+        self.assertEqual(self.store.catalogue(), {'one':['Channel One']})
+        self.assertNotIn('private-test-token', (self.store.base/'xmltv-catalogue.json').read_text())
+        newer = 'http://192.0.2.12/other.xml.gz'
+        self.store.save(dict(self.store.config(), url=newer))
+        self.assertEqual(self.store.catalogue(), {})
+        self.assertFalse(self.store.cache_catalogue(address, {'old':['Old channel']}))
+        self.assertTrue(self.store.cache_catalogue(newer, {'new':['New channel']}))
+        self.assertEqual(self.store.catalogue(), {'new':['New channel']})
+
+    @unittest.skipIf(os.name == 'nt', 'Concurrent rename semantics are verified on the Linux DVR platform')
+    def test_concurrent_cache_writers_use_independent_atomic_temporary_files(self):
+        barrier = threading.Barrier(2)
+        original = json.dumps
+        def encode(value, **kwargs):
+            barrier.wait(timeout=3)
+            return original(value, **kwargs)
+        errors = []
+        target = self.store.base/'atomic.json'
+        def writer(value):
+            try: xmltv.write(target, value)
+            except Exception as exc: errors.append(exc)
+        with patch.object(xmltv.json, 'dumps', side_effect=encode):
+            writers = [threading.Thread(target=writer,args=({'writer':i},)) for i in range(2)]
+            for thread in writers: thread.start()
+            for thread in writers: thread.join(4)
+        self.assertEqual(errors, [])
+        self.assertIn(xmltv.read(target, {}), ({'writer':0},{'writer':1}))
+        self.assertEqual(list(self.store.base.glob('*.new')), [])
+
+    def test_legacy_catalogue_and_tv_mapping_page_remain_compatible(self):
+        xmltv.write(self.store.base/'xmltv-catalogue.json', {'one':['Channel One']})
+        self.assertEqual(self.store.catalogue(), {'one':['Channel One']})
+        self.store.cache_catalogue('', {'two':['Channel Two']})
+        menu = frontend.Menu(self.api)
+        menu.epg_settings = EPGSettings(self.store)
+        menu.epg_settings.channel = self.api.channels[0]
+        menu.enter('epg-source')
+        self.assertIn(('Channel Two (two)', 'two'), menu.items)
+
+    def test_feed_changed_during_download_is_not_imported_or_published(self):
+        self.enable('only')
+        def retrieve(*args):
+            self.store.save(dict(self.store.config(), url='https://guide.example/new.xml'))
+            self.store.cache_catalogue('https://guide.example/new.xml', {'new':['New channel']})
+            return FEED
+        self.worker.retrieve = retrieve
+        result = self.worker.run_once()
+        self.assertIn('settings changed', result['message'])
+        self.assertEqual(self.api.saves, [])
+        self.assertEqual(self.api.sent, [])
+        self.assertEqual(self.store.catalogue(), {'new':['New channel']})
 
     def test_rejects_html_entities_empty_and_bomb_without_api_mutations(self):
         self.enable('only')
